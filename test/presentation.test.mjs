@@ -78,8 +78,40 @@ test('compact recovery marks retained state as historical when a new position co
   assert.equal(view.status, 'unconfirmed');
   assert.equal(view.player.gold, 30);
 });
-import { Sts2 } from '../client/sts2.mjs';
+import { Sts2, present } from '../client/sts2.mjs';
 import { button } from './support/fixtures.mjs';
+
+test('present reads a passive map snapshot offline and keeps only the travelable decision', () => {
+  const map = [
+    { ref: 'here', state: 'Visited', col: 1, row: 2, leadsTo: [] },
+    { ref: 'there', state: 'Travelable', col: 2, row: 3, leadsTo: [] },
+  ];
+  const state = {
+    screen: 'NMapScreen',
+    ready: false,
+    map,
+    choices: [
+      button('back', 'NBackButton', 'Back'),
+      { ...button('here', 'NMapPoint', 'Visited'), enabled: false },
+      button('there', 'NMapPoint', 'Next'),
+    ],
+  };
+  const original = structuredClone(state);
+  const view = new Sts2(null, null).present(state);
+  assert.deepEqual(view, present(state));
+  assert.equal(view.kind, 'map');
+  assert.equal(view.ready, false);
+  assert.deepEqual(
+    view.nextRooms.map((room) => room.ref),
+    ['there'],
+  );
+  assert.deepEqual(
+    view.choices.map((choice) => choice.ref),
+    ['there'],
+  );
+  assert.equal(present(state, { map: true }).map.length, 2);
+  assert.deepEqual(state, original);
+});
 
 test('identical enabled card rewards retain which pack was skipped', async () => {
   const { decisionView } = await import('../client/decision.mjs');

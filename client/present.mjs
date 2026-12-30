@@ -1,4 +1,5 @@
 import { cardVariant } from './cards.mjs';
+import { decisionView, incoming } from './decision.mjs';
 
 function groupCards(cards = []) {
   const groups = new Map();
@@ -48,22 +49,6 @@ function groupChoices(choices = [], diagnostics = false) {
     }
   }
   return [...groups.values()];
-}
-
-export function incoming(combat) {
-  const intents = (combat?.enemies ?? []).flatMap((enemy) => enemy.intents ?? []);
-  const attacks = intents.filter((intent) => intent.isAttack || intent.totalDamage != null);
-  const unknownAttacks = attacks.filter((intent) => intent.totalDamage == null).length;
-  const hiddenIntents = intents.filter((intent) => /hidden|unknown/i.test(intent.type)).length;
-  const knownDamage = attacks.reduce((sum, intent) => sum + (intent.totalDamage ?? 0), 0);
-  return {
-    knownDamage,
-    totalDamage: unknownAttacks || hiddenIntents ? null : knownDamage,
-    unknownAttacks,
-    hiddenIntents,
-    scope: 'native_local_player_intent_preview',
-    note: 'Intent preview, before block; conditional effects, target changes and later actions can change the outcome.',
-  };
 }
 
 const combatInspectionButtons = new Set([
@@ -209,7 +194,7 @@ function relicView({ name, counter, stacks, status, usedUp }) {
 
 // Pure projection: printing an outcome never causes game input or another read.
 export function present(value, { map = false, inventory = false, diagnostics = false } = {}) {
-  const d = value.decision ?? value;
+  const d = value.decision ?? (value.screen && !value.kind ? decisionView(value) : value);
   const p = d.player;
   const c = d.combat;
   const choiceCards = new Set(
@@ -268,6 +253,7 @@ export function present(value, { map = false, inventory = false, diagnostics = f
           }
         : {}),
       kind: d.kind,
+      ready: d.ready,
       at: { act: d.act, floor: d.floor, totalFloor: d.totalFloor, room: d.room },
       player: p && {
         name: p.name,
@@ -297,7 +283,7 @@ export function present(value, { map = false, inventory = false, diagnostics = f
         orbSlots: c.orbSlots,
         orbOrder: c.orbOrder,
         pets: c.pets,
-        incoming: incoming(c),
+        incoming: c.incoming ?? incoming(c),
         ongoing: c.ongoing,
         noLivingEnemies: c.noLivingEnemies,
         inactiveEnemies: c.inactiveEnemies,

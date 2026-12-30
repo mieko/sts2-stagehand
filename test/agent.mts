@@ -22,8 +22,10 @@ const session = await connectStagehand('http://localhost:27120', { services: { s
 await session.services.sts2?.endTurn();
 // @ts-expect-error A target must have a real creature reference, not an index.
 await game.play('Strike', 0);
+const state = await game.state();
 // @ts-expect-error A passive state is not a normalized decision.
-(await game.state()).kind;
+state.kind;
+console.log(game.present(state).kind, present(state).nextRooms);
 const view = present(d, { map: true });
 if (d.crystalSphere && view.crystalSphere) {
   console.log(view.crystalSphere.grid.split('\n'), view.crystalSphere.legend);

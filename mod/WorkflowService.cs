@@ -475,7 +475,8 @@ internal sealed class WorkflowService(
             catch (WorkflowFailure) { throw; }
             catch (Exception error)
             {
-                throw Failure(Result("failed", SafeRead(), error: error.Message), results,
+                var message = $"Play {index + 1} of {plays.Count} failed. {error.Message}";
+                throw Failure(Result("failed", SafeRead(), error: message), results,
                     Tail(plays, index + (result == null ? 0 : 1)), endTurn);
             }
             results.Add(result.DeepClone());
@@ -856,7 +857,14 @@ internal sealed class WorkflowService(
             return candidates.Single(c => Text(c, "ref") == id || selection && Text(c, "cardRef") == id);
         }
         var name = wanted?.GetValue<string>();
-        var matches = candidates.Where(c => SameName(Text(c, "name", Text(c, "label")), name)).ToArray();
+        static string Name(JsonObject card) => Text(card, "name", Text(card, "label"));
+        var matches = candidates.Where(c => SameName(Name(c), name)).ToArray();
+        if (matches.Length == 0)
+        {
+            var upgrade = candidates.Select(Name).FirstOrDefault(n => SameName(n, name + "+"));
+            var hint = upgrade == null ? "" : $" Found \"{upgrade}\" instead.";
+            throw new InvalidOperationException($"Card \"{name}\" not found.{hint}");
+        }
         var variants = matches.Select(c => c["detail"] ?? c)
             .Select(c => new JsonArray(new[]
             {
@@ -864,8 +872,8 @@ internal sealed class WorkflowService(
                 "enchantment", "affliction", "replay", "upgrade", "canPlay", "reason",
                 "legalTargets", "values", "valueContext"
             }.Select(key => Copy(c[key])).ToArray()).ToJsonString()).Distinct().Count();
-        if (matches.Length == 0 || variants > 1)
-            throw new InvalidOperationException("Card name is missing or has different variants; pass a specific card object");
+        if (variants > 1)
+            throw new InvalidOperationException($"Card \"{name}\" has different variants. Pass a specific card object.");
         return matches[0];
     }
 

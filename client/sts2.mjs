@@ -9,10 +9,16 @@ export { present } from './present.mjs';
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 class DecisionTimeoutError extends Error {}
 function cardByName(cards, name) {
-  const matches = cards.filter((c) => (c.name ?? c.label).toLowerCase() === name.toLowerCase());
-  const variants = new Set(matches.map(cardVariant));
-  if (!matches.length || variants.size > 1)
-    throw new Error('Card name is missing or has different variants; pass a specific card object');
+  const wanted = name.toLowerCase();
+  const title = (card) => card.name ?? card.label;
+  const matches = cards.filter((card) => title(card).toLowerCase() === wanted);
+  if (!matches.length) {
+    const upgrade = cards.find((card) => title(card).toLowerCase() === wanted + '+');
+    const hint = upgrade ? ` Found "${title(upgrade)}" instead.` : '';
+    throw new Error(`Card "${name}" not found.${hint}`);
+  }
+  if (new Set(matches.map(cardVariant)).size > 1)
+    throw new Error(`Card "${name}" has different variants. Pass a specific card object.`);
 
   return matches[0];
 }
@@ -77,7 +83,7 @@ export class Sts2 {
             ? {
                 key: observationKey(state),
                 boundary: observationBoundary(state),
-                view: present(decisionView(state)),
+                view: present(state),
               }
             : null,
       ),

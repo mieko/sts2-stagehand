@@ -440,6 +440,58 @@ test('a card batch resolves names against each completed action, not an old hand
   assert.deepEqual(order, ['start:play', 'finish:play', 'start:play', 'finish:play']);
 });
 
+test('a batch names the missing step and visible upgrade without playing it during recovery', async () => {
+  const { game, endpoint, cards } = fixture();
+  const observe = endpoint.observe;
+  endpoint.observe = async () => {
+    const snapshot = await observe();
+    snapshot.value.combat.hand[0].name = cards.length ? 'Rupture+' : 'Armaments+';
+    return snapshot;
+  };
+  const tail = [{ card: 'Rupture' }, 'Strike'];
+  await assert.rejects(game.playCards(['Armaments+', ...tail]), (error) => {
+    assert.match(error.message, /2 of 3.*"Rupture".*not found.*"Rupture\+"/);
+    assert.equal(error.results.length, 1);
+    assert.deepEqual(error.remaining, tail);
+    return true;
+  });
+  const recovered = await game.recover();
+  assert.equal(recovered.status, 'failed');
+  assert.deepEqual(recovered.remaining, tail);
+  assert.deepEqual(cards, ['card0']);
+});
+
+test('a batch distinguishes variants from a missing name and never guesses', async () => {
+  const { game, endpoint, cards } = fixture();
+  const observe = endpoint.observe;
+  endpoint.observe = async () => {
+    const snapshot = await observe();
+    const hand = snapshot.value.combat.hand;
+    hand.push({ ...hand[0], ref: 'other', cost: '0' });
+    return snapshot;
+  };
+  await assert.rejects(
+    game.playCards(['Strike', 'Defend']),
+    /1 of 2.*"Strike".*different variants/,
+  );
+  assert.deepEqual(cards, []);
+});
+
+test('single play suggests an observed plus variant only for its exact base name', async () => {
+  for (const name of ['Rupture', 'Rup']) {
+    const { game, endpoint, cards } = fixture();
+    endpoint.observe = async () => ({
+      value: { combat: { hand: [{ name: 'Rupture+', ref: 'card' }] } },
+    });
+    await assert.rejects(game.play(name), (error) => {
+      assert.ok(error.message.includes(`"${name}" not found`));
+      assert.equal(error.message.includes('"Rupture+"'), name === 'Rupture');
+      return true;
+    });
+    assert.deepEqual(cards, []);
+  }
+});
+
 test('an unplayable named card reaches native validation rather than appearing missing', async () => {
   const client = new EventEmitter();
   const endpoint = {

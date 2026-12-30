@@ -667,6 +667,7 @@ type CompactCombat = Omit<CombatView, 'ref' | 'hand'> & {
 };
 
 export type Presentation = Position<CompactCombat> & {
+  ready: boolean;
   status?: StepStatus;
   action?: string;
   stateScope?: 'last_observed';
@@ -713,4 +714,8 @@ export type Presentation = Position<CompactCombat> & {
   outcomeText?: string[];
 };
 
-export function present(value: Decision | Outcome, options?: PresentationOptions): Presentation;
+/** Format a snapshot, decision or outcome without reading or advancing the game. */
+export function present(
+  value: State | Decision | Outcome,
+  options?: PresentationOptions,
+): Presentation;

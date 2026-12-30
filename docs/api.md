@@ -18,12 +18,13 @@ const game = await connect('http://localhost:27120');
 Keep this connection open. To see where you are without advancing the game:
 
 ```js
-const state = await game.state();
-console.log(state.screen);
-console.table(state.choices, ['label', 'enabled']);
+const view = game.present(await game.state());
+console.log(view.kind, view.ready);
+console.table(view.choices, ['label', 'enabled']);
 ```
 
-`state` is a snapshot. If someone else is playing, [watch their run](#watch-a-run)
+`state()` takes one snapshot. `present()` formats it even during a transition.
+If someone else is playing, [watch their run](#watch-a-run)
 to get updates without taking any actions.
 
 ## Start playing
@@ -142,6 +143,8 @@ still `'choice_required'`, read the new prompt. Keep waiting on the original
 `playCards`, `buy` and `claimRewards` can stop partway through a list.
 Check `results` for what happened and `remaining` for what wasn't submitted.
 If the call throws, look for `error.results` and `error.remaining`.
+Card names must match at each step. If an earlier play upgraded a card,
+check the current hand for its new name.
 Resolve any new choice before deciding whether to continue.
 
 **A timeout doesn't undo a move.** Don't resend the whole list. On the

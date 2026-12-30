@@ -1,5 +1,3 @@
-import { incoming } from './present.mjs';
-
 export function isShopEntrance(state) {
   return ['NMerchantRoom', 'NEventRoom'].includes(state.screen) && Boolean(state.shop);
 }
@@ -103,6 +101,22 @@ export function choiceView({ rect, ...choice }) {
     replay: model?.replay,
     values: model?.values,
     valueContext: model?.valueContext,
+  };
+}
+
+export function incoming(combat) {
+  const intents = (combat?.enemies ?? []).flatMap((enemy) => enemy.intents ?? []);
+  const attacks = intents.filter((intent) => intent.isAttack || intent.totalDamage != null);
+  const unknownAttacks = attacks.filter((intent) => intent.totalDamage == null).length;
+  const hiddenIntents = intents.filter((intent) => /hidden|unknown/i.test(intent.type)).length;
+  const knownDamage = attacks.reduce((sum, intent) => sum + (intent.totalDamage ?? 0), 0);
+  return {
+    knownDamage,
+    totalDamage: unknownAttacks || hiddenIntents ? null : knownDamage,
+    unknownAttacks,
+    hiddenIntents,
+    scope: 'native_local_player_intent_preview',
+    note: 'Intent preview, before block; conditional effects, target changes and later actions can change the outcome.',
   };
 }
 
