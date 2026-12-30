@@ -598,6 +598,46 @@ var cases = new (string Name, Action Test)[]
         g.Equal(g.Requests.Count, 2); g.Equal(g.Requests[1]["card"]!.GetValue<string>(), "second");
         g.Finish(); g.Is("completed"); g.Equal(g.Outcome["results"]!.AsArray().Count, 2);
     }),
+    ("running native steps need no view until the first usable result", () =>
+    {
+        var g = new Game();
+        var reads = 0;
+        g.Observe = () => { reads++; return g.State.DeepClone().AsObject(); };
+        g.Submit("""{"kind":"playCards","plays":["Strike"]}""");
+        g.Tick();
+        g.Is("running");
+        var dispatched = reads;
+        g.State["pending"]!["status"] = "running";
+        for (var frame = 0; frame < 5; frame++)
+            g.Tick();
+        g.Equal(reads, dispatched);
+        g.Equal(g.Requests.Count, 1);
+
+        g.Finish("completed", () => g.State["ready"] = false);
+        g.Is("running");
+        g.Tick(() => { g.State["ready"] = true; g.Hand("fresh"); });
+        g.Is("completed");
+        g.Equal(g.Outcome["state"]!["combat"]!["hand"]![0]!["ref"]!.GetValue<string>(), "fresh");
+    }),
+    ("a running native step stops on choices, failure or cancellation on that tick", () =>
+    {
+        foreach (var stop in new[] { "choice_required", "failed", "cancelled" })
+        {
+            var g = new Game();
+            g.Submit("""{"kind":"playCards","plays":["Strike","Strike"]}""");
+            g.Tick();
+            g.Tick(() => g.State["pending"]!["status"] = "running");
+            g.Finish(stop, () =>
+            {
+                if (stop == "choice_required") g.Selection();
+                else g.State["ready"] = false;
+            });
+            g.Is(stop);
+            g.Equal(g.Outcome["action"]!.GetValue<string>(), "1");
+            g.Equal(g.Outcome["remaining"]!.AsArray().Count, 1);
+            g.Equal(g.Requests.Count, 1);
+        }
+    }),
     ("unexpected choice stops the plan while original native action remains pending", () =>
     {
         var g = new Game(); g.Submit("""{"kind":"playCards","plays":["Strike","Strike"],"endTurn":true}""");
@@ -855,7 +895,9 @@ sealed class Game
             var id = Requests.Count.ToString();
             State["pending"] = new JsonObject { ["action"] = id, ["status"] = "accepted" };
             return new JsonObject { ["action"] = id, ["status"] = "accepted" };
-        }, choice =>
+        }, action => State["pending"]?["action"]?.GetValue<string>() == action
+            && State["pending"]?["status"]?.GetValue<string>() == "running",
+        choice =>
         {
             var current = State["choices"]!.AsArray().OfType<JsonObject>().Single(c => c["ref"]!.ToJsonString() == choice["ref"]!.ToJsonString());
             Clicks.Add(current["ref"]!.GetValue<string>());

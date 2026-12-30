@@ -350,6 +350,39 @@ test('the presenter preserves native evoke-next positions without spatial reinte
   );
 });
 
+test('compact and full inventory show potion capacity separately from occupied slots', async () => {
+  const { present } = await import('../client/present.mjs');
+  for (const count of [2, 3]) {
+    const potions = Array.from({ length: count }, (_, i) => ({ ref: String(i) }));
+    for (const inventory of [false, true]) {
+      const { player } = present({ player: { potions, maxPotions: 3 } }, { inventory });
+      assert.equal(player.potions.length, count);
+      assert.equal(player.maxPotions, 3);
+    }
+  }
+});
+
+test('owned passive relics are distinct from an empty or missing inventory', async () => {
+  const { present } = await import('../client/present.mjs');
+  const blood = {
+    id: 'BURNING_BLOOD',
+    name: 'Burning Blood',
+    description: 'Heal 6 HP after combat.',
+    counter: null,
+    stacks: 1,
+    status: 'Normal',
+    usedUp: false,
+  };
+  const run = { decision: { kind: 'event', player: { relics: [blood] } } };
+  assert.deepEqual(present(run).player.relics, [{ name: blood.name }]);
+  assert.deepEqual(present(run, { inventory: true }).player.relics, [blood]);
+
+  for (const inventory of [false, true]) {
+    assert.deepEqual(present({ player: { relics: [] } }, { inventory }).player.relics, []);
+    assert.ok(!Object.hasOwn(present({ player: {} }, { inventory }).player, 'relics'));
+  }
+});
+
 test('compact map/inventory options retain next rooms, combat counters and offer effect definitions', async () => {
   const { present } = await import('../client/present.mjs');
   const map = [{ ref: 'r', col: 0, row: 1, type: 'Shop', leadsTo: [], state: 'Travelable' }];
@@ -360,20 +393,29 @@ test('compact map/inventory options retain next rooms, combat counters and offer
     choices: [],
     player: {
       relics: [
-        { name: 'Static', status: 'Normal' },
+        {
+          name: 'Static',
+          status: 'Normal',
+          mechanics: ['A passive effect.'],
+          effects: [{ name: 'Hover tip', description: 'Full effect text.' }],
+        },
         { name: 'Ornamental Fan', counter: 3 },
+        { name: 'Stacked', stacks: 2 },
+        { name: 'Spent', usedUp: true, status: 'Disabled' },
       ],
     },
   };
   const small = present(raw);
   assert.equal(small.map, undefined);
   assert.deepEqual(small.nextRooms, map);
-  assert.deepEqual(
-    small.player.relics.map((r) => r.name),
-    ['Ornamental Fan'],
-  );
+  assert.deepEqual(small.player.relics, [
+    { name: 'Static' },
+    { name: 'Ornamental Fan', counter: 3 },
+    { name: 'Stacked', stacks: 2 },
+    { name: 'Spent', usedUp: true, status: 'Disabled' },
+  ]);
   assert.equal(present(raw, { map: true, inventory: true }).map[0].at, '0,1');
-  assert.equal(present(raw, { inventory: true }).player.relics.length, 2);
+  assert.deepEqual(present(raw, { inventory: true }).player.relics, raw.player.relics);
   const offer = present({
     kind: 'event',
     choices: [
@@ -488,7 +530,7 @@ test('pure compact outcomes retain companions and related-card facts without dup
   assert.deepEqual(result.choices[0].model.mechanics, ['A native-backed rule.']);
   assert.deepEqual(
     result.player.relics.map((r) => r.name),
-    ['Counter'],
+    ['Static relic', 'Counter'],
   );
   assert.equal(JSON.stringify(decision), before);
 });

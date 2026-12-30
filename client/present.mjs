@@ -182,6 +182,15 @@ function compact(value, explainEffects = false, diagnostics = false) {
   );
 }
 
+function relicView({ name, counter, stacks, status, usedUp }) {
+  const relic = { name };
+  if (counter != null) relic.counter = counter;
+  if (stacks > 1) relic.stacks = stacks;
+  if (status && status !== 'Normal') relic.status = status;
+  if (usedUp || (counter != null && usedUp === false)) relic.usedUp = usedUp;
+  return relic;
+}
+
 // Pure projection: printing an outcome never causes game input or another read.
 export function present(value, { map = false, inventory = false, diagnostics = false } = {}) {
   const d = value.decision ?? value;
@@ -213,7 +222,7 @@ export function present(value, { map = false, inventory = false, diagnostics = f
     ),
     diagnostics,
   );
-  return compact(
+  const view = compact(
     {
       ...(value.decision
         ? {
@@ -256,26 +265,11 @@ export function present(value, { map = false, inventory = false, diagnostics = f
         stars: p.stars,
         statuses: p.statuses,
         potions: p.potions,
-        relics: p.relics
-          ?.filter(
-            (relic) =>
-              inventory ||
-              relic.counter != null ||
-              relic.usedUp === true ||
-              relic.stacks > 1 ||
-              (relic.status && relic.status !== 'Normal'),
-          )
-          .map((relic) => ({
-            id: relic.id,
-            name: relic.name,
-            counter: relic.counter,
-            stacks: relic.stacks,
-            status: relic.status,
-            usedUp: relic.usedUp,
-          })),
+        maxPotions: p.maxPotions,
       },
       combat: c && {
         round: c.round,
+        turn: c.turn,
         side: c.side,
         phase: c.phase,
         ready: c.ready,
@@ -347,4 +341,10 @@ export function present(value, { map = false, inventory = false, diagnostics = f
     false,
     diagnostics,
   );
+
+  // Full inventory includes the original hover tips, which compact() would abbreviate.
+  if (p?.relics)
+    view.player.relics = inventory ? structuredClone(p.relics) : p.relics.map(relicView);
+
+  return view;
 }

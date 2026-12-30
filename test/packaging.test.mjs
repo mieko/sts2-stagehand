@@ -37,6 +37,11 @@ test('release ZIP is versioned, self-contained and excludes game/build/session f
   await mkdir(join(artifacts, 'client'));
   await writeFile(join(artifacts, 'client/local.mjs'), 'private launcher');
   await writeFile(join(artifacts, 'client/sts2.mjs'), 'old split client');
+  await writeFile(join(artifacts, 'profile.txt'), 'workshop');
+  const workshop = await packageMod({ artifacts, output: root });
+  assert.equal(workshop, join(root, `sts2-stagehand-${version}-workshop.zip`));
+
+  await writeFile(join(artifacts, 'profile.txt'), 'full');
   const path = await packageMod({ artifacts, output: root });
   assert.equal(path, join(root, `sts2-stagehand-${version}.zip`));
   const zip = new ZipReader(new BlobReader(new Blob([await readFile(path)])));
@@ -47,6 +52,8 @@ test('release ZIP is versioned, self-contained and excludes game/build/session f
     'RuntimeControl.pck',
     'RuntimeControl.json',
     'client.mjs',
+    'client.d.mts',
+    'stagehand.d.mts',
     'docs/stagehand-LICENSE',
     'docs/stagehand.md',
     'docs/api.md',
@@ -60,7 +67,7 @@ test('release ZIP is versioned, self-contained and excludes game/build/session f
   assert.deepEqual(entries.sort(), expected.map((name) => `RuntimeControl/${name}`).sort());
 
   const client = await import(pathToFileURL(join(artifacts, 'client.mjs')).href);
-  for (const name of [...Object.keys(core), 'connectSts2', 'Sts2', 'sts2Wrappers', 'present'])
+  for (const name of [...Object.keys(core), 'Sts2', 'sts2', 'present'])
     assert.ok(Object.hasOwn(client, name), name);
   const manifest = JSON.parse(await readFile(join(artifacts, 'RuntimeControl.json'), 'utf8'));
   assert.equal(manifest.id, 'RuntimeControl');

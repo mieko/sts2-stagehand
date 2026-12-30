@@ -1,19 +1,6 @@
 extends SceneTree
 
-
-class Registry extends Node:
-	var operations: Dictionary
-
-
-	func register_object(_target, label, kind, methods, _observer, _events) -> String:
-		assert(label == "Sts2" and kind == "Sts2")
-		operations = methods
-		return "fixture:sts2"
-
-
-	func fail(code, message) -> Dictionary:
-		return { "code": code, "message": message }
-
+const Stagehand = preload("stagehand/bridge.gd")
 
 var messages: Array = []
 
@@ -24,25 +11,32 @@ func callback(message: String) -> String:
 
 
 func _initialize() -> void:
-	var registry := Registry.new()
+	_check.call_deferred()
+
+
+func _check() -> void:
+	var host := Stagehand.new()
+	root.add_child(host)
 	var adapter = load("res://sts2.gd").new()
 	adapter.workflow_callback = callback
-	assert(adapter.configure(registry) == "fixture:sts2")
-	var accepted = registry.operations.operate.call(
-		{ "kind": "playCards", "plays": ["Strike"], "humanDelayMs": 400.0 }
+	var handle: String = adapter.configure(host)
+	var entry: Dictionary = host._objects[handle]
+	assert(entry.label == "Sts2" and entry.contract == "Sts2" and entry.version == "2")
+	assert(entry.operation_info.state.signature.parameters.is_empty())
+	var accepted = entry.operations.operate.invoke(
+		{ "kind": "playCards", "plays": ["Strike"], "humanDelayMs": 400.0 },
+		null,
 	)
 	assert(accepted.operation == "fixture:operation")
 	assert(messages[0].command == "start" and messages[0].args.kind == "playCards")
 	assert(messages[0].args.humanDelayMs == 400.0)
 
-	registry.operations.operation.call({ "operation": "fixture:operation" })
+	entry.operations.operation.invoke({ "operation": "fixture:operation" }, null)
 	assert(messages[1] == { "command": "status", "operation": "fixture:operation" })
 	# Even malformed status parameters cannot select the mutation callback branch.
-	registry.operations.operation.call({ "kind": "playCards", "plays": ["Strike"] })
+	entry.operations.operation.invoke({ "kind": "playCards", "plays": ["Strike"] }, null)
 	assert(messages[2] == { "command": "status", "operation": "" })
 	adapter.free()
-	registry.free()
-	print(
-		"StS registration: typed discovery, operation acceptance and read-only status routing passed"
-	)
+	host.free()
+	print("StS registration: service discovery, operation acceptance and status routing passed")
 	quit()

@@ -46,6 +46,33 @@ foreach (var type in new[] { typeof(NCombatPileCardSelectScreen), typeof(NDeckCa
 }
 Console.WriteLine($"Native selection ownership: {cases} cases passed (no engine/game launched)");
 
+// Ambergris can deal another hand without the enemies taking a turn.
+var endTurn = typeof(Sts2Host).GetMethod("EndTurnComplete", BindingFlags.Static | BindingFlags.NonPublic)!;
+var combat = (MegaCrit.Sts2.Core.Combat.CombatState)Shell(typeof(MegaCrit.Sts2.Core.Combat.CombatState));
+var player = (PlayerCombatState)Shell(typeof(PlayerCombatState));
+combat.RoundNumber = 2;
+player.IncrementTurnNumber();
+player.IncrementTurnNumber();
+var submittedTurn = player.TurnNumber;
+bool Completed(bool ready) => (bool)endTurn.Invoke(null, [combat, player, submittedTurn, ready])!;
+if (Completed(true))
+    throw new Exception("The still-playable original hand cannot complete endTurn");
+
+player.IncrementTurnNumber();
+if (Completed(false) || !Completed(true))
+    throw new Exception("An extra turn must complete when playable, even within the same round");
+
+submittedTurn = player.TurnNumber;
+combat.RoundNumber++;
+if (Completed(true))
+    throw new Exception("A round change alone cannot complete endTurn");
+
+player.IncrementTurnNumber();
+if (!Completed(true) || !(bool)endTurn.Invoke(null, [null, null, player.TurnNumber, false])!)
+    throw new Exception("A new ordinary turn or combat exit must complete endTurn");
+
+Console.WriteLine("Native endTurn: original hand, extra turn, readiness, ordinary turn and combat exit passed");
+
 // A native choice can suspend BeforeHandDraw while the executor is busy and
 // PlayerCombatState.Phase is Start. Its active screen is the interaction boundary.
 var awaitsChoice = typeof(Sts2Host).GetMethod("IsCardSelection", BindingFlags.Static | BindingFlags.NonPublic)
@@ -72,9 +99,24 @@ foreach (var mode in Enum.GetValues<MegaCrit.Sts2.Core.Nodes.Combat.NPlayerHand.
 }
 Console.WriteLine("Native hand selection: SimpleSelect/UpgradeSelect recognized, None/Play rejected");
 
+// Continue sets up the run before the local player is available. Other menu
+// buttons can still be enabled while the save loads.
+var host = Shell(typeof(Sts2Host));
+var interactionReady = typeof(Sts2Host).GetMethod("InteractionReady", BindingFlags.Instance | BindingFlags.NonPublic)!;
+var menuRoot = Shell(typeof(MegaCrit.Sts2.Core.Nodes.NGame));
+object[] menuChoices = [new { Enabled = false }, new { Enabled = true }];
+bool MenuReady() => (bool)interactionReady.Invoke(host, [menuRoot, menuChoices, false])!;
+if (!MenuReady())
+    throw new Exception("An idle menu with enabled controls should be ready");
+
+Set(RunManager.Instance, "<State>k__BackingField", Shell(typeof(RunState)));
+if (MenuReady())
+    throw new Exception("A disabled Continue button is not a new decision while loading a save");
+Set(RunManager.Instance, "<State>k__BackingField", null!);
+Console.WriteLine("Native Continue: idle menu ready, save loading before player setup blocked");
+
 // Comparison IDs describe permanent-deck model identity, independently of the
 // action references that reset at a combat boundary.
-var host = Shell(typeof(Sts2Host));
 Set(host, "_deckRefs", new Dictionary<CardModel, string>(ReferenceEqualityComparer.Instance));
 var deckRef = typeof(Sts2Host).GetMethod("DeckRef", BindingFlags.Instance | BindingFlags.NonPublic)!;
 var first = (string)deckRef.Invoke(host, [eligible[0]])!;
@@ -312,6 +354,16 @@ if ((bool)unavailable.GetType().GetProperty("Available")!.GetValue(unavailable)!
     || unavailable.GetType().GetProperty("Version")!.GetValue(unavailable) != null)
     throw new Exception("Absent game metadata must remain explicitly unavailable");
 Console.WriteLine("Native game release metadata: version, commit/hash and explicit unavailability preserved");
+
+// The reward list can reappear without text on an unclaimed button. The native
+// reward description is the localized title, distinct from the potion effect.
+var rewardInfo = typeof(Sts2Host).GetMethod("RewardInfo", BindingFlags.Static | BindingFlags.NonPublic)!;
+var potion = new { Title = "Block Potion", DynamicDescription = "Gain 12 Block." };
+var reward = new { Description = potion.Title, Potion = potion };
+(string Label, object Detail) ProjectReward(string text) => ((string, object))rewardInfo.Invoke(null, [reward, text])!;
+if (ProjectReward("").Label != potion.Title || ProjectReward("Visible reward").Label != "Visible reward")
+    throw new Exception("An unlabelled reward needs its native title without replacing visible text");
+Console.WriteLine("Reward labels: visible text and localized title fallback passed");
 
 var ancientLayout = typeof(MegaCrit.Sts2.Core.Nodes.Events.NAncientEventLayout);
 foreach (var field in new[] { "_dialogueHitbox", "_dialogueContainer", "_currentDialogueLine", "_fakeNextButton" })

@@ -73,8 +73,7 @@ public sealed class Sts2Host
         public PotionModel? Potion;
         public Task? Task;
         public Task<bool>? Purchase;
-        public int Round;
-        public bool LeftPlayPhase;
+        public int SubmittedTurn;
     }
 
     private Sts2Host(Node bridge, SceneTree tree)
@@ -84,6 +83,7 @@ public sealed class Sts2Host
         _workflows = new WorkflowService(
             () => JsonNode.Parse(Read())!.AsObject(),
             args => JsonNode.Parse(RequestNative(args.ToJsonString()))!.AsObject(),
+            IsActionRunning,
             ActivateChoice,
             BrowseShop,
             Travel,
@@ -327,8 +327,9 @@ public sealed class Sts2Host
         {
             var node = queue.Dequeue();
             yield return node;
-            foreach (var child in node.GetChildren())
-                queue.Enqueue(child);
+            var children = node.GetChildCount();
+            for (var i = 0; i < children; i++)
+                queue.Enqueue(node.GetChild(i));
         }
     }
 
@@ -365,16 +366,20 @@ public sealed class Sts2Host
 
     private static bool ChatAvailable(Control? hitbox) => hitbox is NClickableControl { IsEnabled: true } && Visible(hitbox);
 
-    private static IEnumerable<string> Labels(Node root, bool ancientChat = false) => Walk(root)
+    private static IEnumerable<string> Labels(IEnumerable<Node> nodes, bool ancientChat = false) => nodes
         .Where(n => n is RichTextLabel or Label && Visible(n) && HasInk(n)
             && (!ancientChat || !HasParentType(n, nameof(NEventOptionButton))))
         .Select(n => n switch { RichTextLabel rich => rich.GetParsedText(), Label label => label.Text, _ => "" })
         .Where(s => !string.IsNullOrWhiteSpace(s)).Select(Text).Distinct();
 
-    private Node Scope()
+    // Only reuse a traversal within one synchronous inspection. An action can replace the UI.
+    private Node[] SceneNodes() => Walk(_tree.CurrentScene ?? _tree.Root).ToArray();
+
+    private Node Scope() => ResolveScope(SceneNodes());
+
+    private Node ResolveScope(Node[] scene)
     {
-        var root = _tree.CurrentScene ?? _tree.Root;
-        var popup = Walk(root).FirstOrDefault(n => Visible(n) && n.GetType().Name.Contains("Ftue"));
+        var popup = scene.FirstOrDefault(n => n.GetType().Name.Contains("Ftue") && Visible(n));
         if (popup != null)
             return popup;
 
@@ -390,7 +395,7 @@ public sealed class Sts2Host
 
             return overlay;
         }
-        if (Walk(root).OfType<NTimelineScreen>().FirstOrDefault(Visible) is { } timeline)
+        if (scene.OfType<NTimelineScreen>().FirstOrDefault(Visible) is { } timeline)
         {
             if (timeline.CurrentUnlockScreen is { } unlock && Visible(unlock))
                 return unlock;
@@ -404,12 +409,12 @@ public sealed class Sts2Host
         }
         foreach (var type in new[] { "NCardGridSelectionScreen", "NCharacterSelectScreen", "NSingleplayerSubmenu", "NSettingsScreen" })
         {
-            var screen = Walk(root).FirstOrDefault(n => Visible(n) && n.GetType().Name == type);
+            var screen = scene.FirstOrDefault(n => n.GetType().Name == type && Visible(n));
             if (screen != null)
                 return screen;
         }
         var roomType = Player?.RunState.CurrentRoom?.GetType().Name;
-        var inventory = Walk(root).OfType<NMerchantInventory>().FirstOrDefault(i => i.IsOpen && Visible(i));
+        var inventory = scene.OfType<NMerchantInventory>().FirstOrDefault(i => i.IsOpen && Visible(i));
         if (inventory != null)
             return inventory;
 
@@ -418,11 +423,12 @@ public sealed class Sts2Host
 
         if (roomType != null)
         {
-            var room = Walk(root).FirstOrDefault(n => Visible(n) && n.GetType().Name == "N" + roomType);
+            var roomName = "N" + roomType;
+            var room = scene.FirstOrDefault(n => n.GetType().Name == roomName && Visible(n));
             if (room != null)
                 return room;
         }
-        return root;
+        return scene[0];
     }
 
     private static Control Hitbox(Control control)
@@ -448,19 +454,33 @@ public sealed class Sts2Host
             RevealedItem = !entity.IsHidden ? entity.Item?.GetType().Name : null
         });
 
+    private static (string Label, object Detail) RewardInfo(object reward, string label)
+    {
+        var detail = new
+        {
+            Category = reward.GetType().Name,
+            Amount = Get(reward, "Amount"),
+            Description = Text(Get(reward, "Description")),
+            Potion = Get(reward, "Potion") is { } rp ? ModelInfo(rp) : null,
+            Relic = Get(reward, "IsPopulated") is true && Get(reward, "Relic") is { } rr ? ModelInfo(rr) : null
+        };
+        // Returning from a card pick can leave the reward button without visible text.
+        return (string.IsNullOrWhiteSpace(label) ? detail.Description : label, detail);
+    }
+
     private object Choice(Control control, bool skipped, bool sphereFinished, Node scope)
     {
         var type = control.GetType().Name;
         var hitbox = Hitbox(control);
         var rect = hitbox.GetGlobalRect();
-        var label = string.Join(" · ", Labels(control).Take(6));
+        var label = string.Join(" · ", Labels(Walk(control)).Take(6));
         if (control is NAncientDialogueHitbox)
         {
             label = "Advance dialogue";
             for (var owner = control.GetParent(); owner != null; owner = owner.GetParent())
                 if (owner is NAncientEventLayout layout && Get(layout, "_fakeNextButton") is Node next)
                 {
-                    var caption = string.Join(" · ", Labels(next));
+                    var caption = string.Join(" · ", Labels(Walk(next)));
                     if (!string.IsNullOrWhiteSpace(caption))
                         label = caption;
                     break;
@@ -611,14 +631,7 @@ public sealed class Sts2Host
         var reward = Get(control, "Reward");
         if (reward != null)
         {
-            detail = new
-            {
-                Category = reward.GetType().Name,
-                Amount = Get(reward, "Amount"),
-                Description = Text(Get(reward, "Description")),
-                Potion = Get(reward, "Potion") is { } rp ? ModelInfo(rp) : null,
-                Relic = Get(reward, "IsPopulated") is true && Get(reward, "Relic") is { } rr ? ModelInfo(rr) : null
-            };
+            (label, detail) = RewardInfo(reward, label);
             if (reward is MegaCrit.Sts2.Core.Rewards.PotionReward && Player?.HasOpenPotionSlots == false)
             {
                 enabled = false;
@@ -789,17 +802,22 @@ public sealed class Sts2Host
         return false;
     }
 
-    private (List<Control> Controls, object[] Choices) ReadChoices(Node scope, bool isUnlock, HashSet<Control> skippedRewards, bool ancientChat)
+    private static bool IsChoice(Control control) =>
+        control is NClickableControl or BaseButton or NCardHolder or NMapPoint or NMerchantSlot or NCardBundle;
+
+    private (List<Control> Controls, object[] Choices) ReadChoices(Node scope, Node[] nodes, bool isUnlock,
+        HashSet<Control> skippedRewards, bool ancientChat)
     {
-        var controls = Walk(scope).OfType<Control>().Where(c =>
+        // Unlock screens also describe non-interactive cards and relics.
+        var controls = nodes.OfType<Control>().Where(c =>
         {
-            if (!GodotObject.IsInstanceValid(c) || IsAdministration(c))
+            if ((!isUnlock && !IsChoice(c)) || !Visible(c) || IsAdministration(c))
                 return false;
 
-            var offered = Visible(c) && (scope is MegaCrit.Sts2.Core.Nodes.Screens.NRewardsScreen && Get(c, "Reward") != null
+            var offered = scope is MegaCrit.Sts2.Core.Nodes.Screens.NRewardsScreen && Get(c, "Reward") != null
                 || scope is NMerchantInventory && c is NMerchantSlot { Entry: not null }
-                || scope is not NCombatRoom && c is NCardHolder { CardModel: not null });
-            return offered || Visible(c) && Hitbox(c).GetGlobalRect().HasArea();
+                || scope is not NCombatRoom && c is NCardHolder { CardModel: not null };
+            return offered || Hitbox(c).GetGlobalRect().HasArea();
         }).ToList();
         if (ancientChat)
             controls.RemoveAll(c => c is NEventOptionButton || HasParentType(c, nameof(NEventOptionButton)));
@@ -808,7 +826,7 @@ public sealed class Sts2Host
         if (scope.GetType().Name is "NMerchantRoom")
             controls.RemoveAll(c => HasParentType(c, "NMerchantInventory"));
         var sphereFinished = scope is NCrystalSphereScreen && Get(Get(scope, "_entity"), "IsFinished") is true;
-        var choices = controls.Where(c => c is NClickableControl or BaseButton or NCardHolder or NMapPoint or NMerchantSlot or NCardBundle)
+        var choices = controls.Where(IsChoice)
             .Where(c => c is not NAncientDialogueLine)
             .Where(c => !isUnlock || c.GetType().Name == "NUnlockConfirmButton")
             .Where(c => c is NCardHolder or NMerchantSlot or NCardBundle || !HasChoiceParent(c))
@@ -823,6 +841,10 @@ public sealed class Sts2Host
     private bool InteractionReady(Node scope, object[] choices, bool ordinaryCombat)
     {
         var player = Player;
+        // Continue can disable its button and start loading before the local player exists.
+        if (player == null && RunManager.Instance.IsInProgress)
+            return false;
+
         var room = player?.RunState.CurrentRoom;
         var waitingForRewards = player != null && ReferenceEquals(scope, _tree.CurrentScene);
         waitingForRewards |= Combat == null && scope is NCombatRoom;
@@ -849,16 +871,18 @@ public sealed class Sts2Host
         try
         {
             RefreshCombat();
-            UpdatePending();
-            var scope = Scope();
+            var scene = SceneNodes();
+            var scope = ResolveScope(scene);
+            UpdatePending(scope);
+            var nodes = ReferenceEquals(scope, scene[0]) ? scene : Walk(scope).ToArray();
             var player = Player;
             var combat = Combat;
-            var timeline = Walk(_tree.CurrentScene ?? _tree.Root).OfType<NTimelineScreen>().FirstOrDefault(Visible);
+            var timeline = scene.OfType<NTimelineScreen>().FirstOrDefault(Visible);
             var inspectEpoch = timeline == null ? null : Get(timeline, "_inspectScreen") as Control;
             var timelineBusy = timeline != null && Get(timeline, "_inputBlocker") is not Control { Visible: false };
             var isUnlock = timeline?.CurrentUnlockScreen != null && ReferenceEquals(scope, timeline.CurrentUnlockScreen);
             var menu = NGame.Instance?.MainMenu;
-            var canNavigate = player == null && NGame.Instance?.Transition?.InTransition != true
+            var canNavigate = !RunManager.Instance.IsInProgress && NGame.Instance?.Transition?.InTransition != true
                 && !scope.GetType().Name.Contains("Ftue")
                 && GodotObject.IsInstanceValid(menu) && Visible(menu!)
                 && (timeline == null || !timelineBusy && inspectEpoch?.Visible != true
@@ -876,15 +900,15 @@ public sealed class Sts2Host
             var merchantScene = NMerchantRoom.Instance;
             if (!GodotObject.IsInstanceValid(merchantScene) || !ReferenceEquals(merchantScene?.Room, player?.RunState.CurrentRoom))
                 merchantScene = null;
-            var fakeMerchant = Walk(_tree.CurrentScene ?? _tree.Root).FirstOrDefault(n => n.GetType().Name == "NFakeMerchant" && Visible(n));
+            var fakeMerchant = scene.FirstOrDefault(n => n.GetType().Name == "NFakeMerchant" && Visible(n));
             var shopOwner = merchantScene as Node ?? fakeMerchant;
             var shopInventory = merchantScene?.Inventory ?? Get(fakeMerchant, "Inventory") as NMerchantInventory;
             var fakeButton = Get(fakeMerchant, "MerchantButton") as NClickableControl;
-            var dialogueLayout = Walk(scope).OfType<NAncientEventLayout>().FirstOrDefault();
+            var dialogueLayout = nodes.OfType<NAncientEventLayout>().FirstOrDefault();
             var dialogueHitbox = Get(dialogueLayout, "_dialogueHitbox") as Control;
             var ancientChat = ChatAvailable(dialogueHitbox);
-            var (controls, choices) = ReadChoices(scope, isUnlock, skippedRewards, ancientChat);
-            var map = scope is NMapScreen ? Walk(scope).OfType<NMapPoint>().Where(p => p.Point != null)
+            var (controls, choices) = ReadChoices(scope, nodes, isUnlock, skippedRewards, ancientChat);
+            var map = scope is NMapScreen ? nodes.OfType<NMapPoint>().Where(p => p.Point != null)
                 .Select(p => new
                 {
                     Ref = _bridge.Call("reference", p).AsString(),
@@ -920,14 +944,14 @@ public sealed class Sts2Host
                 LastLine = Get(dialogueLayout, "IsDialogueOnLastLine"),
                 CanAdvance = ancientChat,
                 Ref = ancientChat ? _bridge.Call("reference", dialogueHitbox!).AsString() : null,
-                Text = currentSpeech == null ? [] : Labels(currentSpeech).ToArray()
+                Text = currentSpeech == null ? [] : Labels(Walk(currentSpeech)).ToArray()
             };
             // Architect speech uses combat-layout bubbles rather than an ancient
             // event layout. Read only the current visible bubble, never future lines.
             if (eventModel is MegaCrit.Sts2.Core.Models.Events.TheArchitect && Get(eventModel, "_speechBubble") is Node bubble
                 && GodotObject.IsInstanceValid(bubble) && !bubble.IsQueuedForDeletion())
             {
-                var spoken = Labels(bubble).ToArray();
+                var spoken = Labels(Walk(bubble)).ToArray();
                 if (spoken.Length > 0)
                     dialogue = new
                     {
@@ -940,7 +964,7 @@ public sealed class Sts2Host
             }
             var ready = InteractionReady(scope, choices, combatView);
             if (scope.GetType().Name == "NGameOverScreen")
-                ready &= Walk(scope).OfType<NClickableControl>().Any(c => c.IsEnabled && Visible(c)
+                ready &= nodes.OfType<NClickableControl>().Any(c => c.IsEnabled && Visible(c)
                     && c.GetType().Name is "NGameOverContinueButton" or "NReturnToMainMenuButton");
             if (scope is NEpochInspectScreen)
                 ready &= Get(scope, "_closeButton") is NClickableControl { IsEnabled: true } close && Visible(close);
@@ -960,7 +984,7 @@ public sealed class Sts2Host
             var snapshot = JsonSerializer.SerializeToNode(new
             {
                 Screen = preview ? "CardPreview" : handSelection ? "HandSelection" : scope.GetType().Name,
-                Preview = preview ? Walk(scope).OfType<NCardHolder>().Select(h => h.CardModel).OfType<CardModel>().Select(c => Card(c)).ToArray() : null,
+                Preview = preview ? nodes.OfType<NCardHolder>().Select(h => h.CardModel).OfType<CardModel>().Select(c => Card(c)).ToArray() : null,
                 Result = Result(scope),
                 Navigation = !GodotObject.IsInstanceValid(menu) || !Visible(menu!) ? null : new
                 {
@@ -986,7 +1010,7 @@ public sealed class Sts2Host
                 },
                 Unlock = !isUnlock ? null : new
                 {
-                    Text = Labels(scope).ToArray(),
+                    Text = Labels(nodes).ToArray(),
                     Cards = controls.OfType<NCardHolder>().Where(c => c.CardModel != null).Select(c => Card(c.CardModel!)).ToArray(),
                     Relics = controls.Select(c => Get(Get(c, "Relic"), "Model")).OfType<RelicModel>().Select(ModelInfo).ToArray(),
                     Potions = (Get(scope, "_potions") as IEnumerable)?.Cast<object>().OfType<PotionModel>().Select(ModelInfo).ToArray(),
@@ -1045,10 +1069,11 @@ public sealed class Sts2Host
                 {
                     Ref = _combatId,
                     Round = combat.RoundNumber,
+                    Turn = player!.PlayerCombatState!.TurnNumber,
                     Side = combat.CurrentSide.ToString(),
-                    Phase = player?.PlayerCombatState?.Phase.ToString(),
+                    Phase = player.PlayerCombatState.Phase.ToString(),
                     Ready = CombatReady,
-                    DrawCount = player!.PlayerCombatState!.DrawPile.Cards.Count,
+                    DrawCount = player.PlayerCombatState.DrawPile.Cards.Count,
                     DiscardCount = player.PlayerCombatState.DiscardPile.Cards.Count,
                     ExhaustCount = player.PlayerCombatState.ExhaustPile.Cards.Count,
                     OrbSlots = player.PlayerCombatState.OrbQueue.Capacity,
@@ -1104,7 +1129,7 @@ public sealed class Sts2Host
                 Ready = ready,
                 Pending = pending,
                 Choices = choices,
-                Text = Labels(scope, ancientChat).Take(100).ToArray(),
+                Text = Labels(nodes, ancientChat).Take(100).ToArray(),
                 Map = map,
                 MapControl = scope is NMapScreen ? _bridge.Call("reference", scope).AsString() : null
             }, Json)!.AsObject();
@@ -1320,7 +1345,7 @@ public sealed class Sts2Host
                 throw new InvalidOperationException("An action is still pending");
 
             var player = Player ?? throw new InvalidOperationException("No run in progress");
-            var pending = new Pending { Id = Guid.NewGuid().ToString("N"), Kind = kind, Round = Combat?.RoundNumber ?? 0 };
+            var pending = new Pending { Id = Guid.NewGuid().ToString("N"), Kind = kind };
             if (kind == "play")
             {
                 if (!CombatReady)
@@ -1346,6 +1371,7 @@ public sealed class Sts2Host
                 if (!CombatReady)
                     throw new InvalidOperationException("Combat is not ready to end turn");
 
+                pending.SubmittedTurn = player.PlayerCombatState!.TurnNumber;
                 _pending = submitted = pending;
                 PlayerCmd.EndTurn(player, canBackOut: false);
             }
@@ -1505,7 +1531,20 @@ public sealed class Sts2Host
 
     private static bool ActiveCardSelection(Node scope) => IsCardSelection(scope) || ActiveHandSelection(scope);
 
-    private void UpdatePending()
+    private bool IsActionRunning(string action)
+    {
+        // Frame updates pending before advancing the workflow, except for a step just submitted.
+        if (_pending?.Status == "accepted")
+            UpdatePending();
+
+        return _pending?.Id == action && _pending.Status == "running";
+    }
+
+    // The local turn advances before draw and start-of-turn choices, even when the round stays put.
+    private static bool EndTurnComplete(ICombatState? combat, PlayerCombatState? player, int submittedTurn, bool combatReady) =>
+        combat == null || (combatReady && player?.TurnNumber > submittedTurn);
+
+    private void UpdatePending(Node? scope = null)
     {
         var p = _pending;
         if (p == null || p.Status is "completed" or "failed" or "cancelled")
@@ -1522,7 +1561,7 @@ public sealed class Sts2Host
                 p.Potion = null;
                 return;
             }
-            p.Status = state == "GatheringPlayerChoice" || ActiveCardSelection(Scope()) ? "choice_required" : "running";
+            p.Status = state == "GatheringPlayerChoice" || ActiveCardSelection(scope ?? Scope()) ? "choice_required" : "running";
             if (p.Action.CompletionTask.IsCompleted)
             {
                 p.Error = p.Action.Exception?.Message;
@@ -1533,7 +1572,7 @@ public sealed class Sts2Host
         {
             if (!p.Task.IsCompleted)
             {
-                p.Status = ActiveCardSelection(Scope()) ? "choice_required" : "running";
+                p.Status = ActiveCardSelection(scope ?? Scope()) ? "choice_required" : "running";
                 return;
             }
             p.Error = p.Task.Exception?.GetBaseException().Message;
@@ -1541,17 +1580,15 @@ public sealed class Sts2Host
         }
         else if (p.Kind == "abandonRun")
         {
-            if (RunManager.Instance.IsAbandoned && Scope().GetType().Name == "NGameOverScreen")
+            if (RunManager.Instance.IsAbandoned && (scope ?? Scope()).GetType().Name == "NGameOverScreen")
                 p.Status = "completed";
         }
         else if (p.Kind == "endTurn")
         {
-            if (!PlayPhase || Combat?.RoundNumber != p.Round)
-                p.LeftPlayPhase = true;
-            if (Combat == null || (p.LeftPlayPhase && CombatReady && Combat.RoundNumber > p.Round))
+            if (EndTurnComplete(Combat, Player?.PlayerCombatState, p.SubmittedTurn, CombatReady))
                 p.Status = "completed";
             else
-                p.Status = ActiveCardSelection(Scope()) ? "choice_required" : "running";
+                p.Status = ActiveCardSelection(scope ?? Scope()) ? "choice_required" : "running";
         }
         else if (p.Potion != null && Player != null && !Player.PotionSlots.Any(x => ReferenceEquals(x, p.Potion)) && Idle)
             p.Status = "completed";
@@ -1573,10 +1610,12 @@ public sealed class Sts2Host
         try
         {
             RefreshCombat();
-            UpdatePending();
+            var scope = _workflows.Busy ? null : Scope();
+            UpdatePending(scope);
             _workflows.Advance();
-            var scope = Scope();
-            var layout = Walk(scope).OfType<NAncientEventLayout>().FirstOrDefault();
+            scope ??= Scope();
+            var nodes = Walk(scope).ToArray();
+            var layout = nodes.OfType<NAncientEventLayout>().FirstOrDefault();
             var ancientChat = ChatAvailable(Get(layout, "_dialogueHitbox") as Control);
             NTimelineScreen? timeline = null;
             for (Node? parent = scope; parent != null; parent = parent.GetParent())
@@ -1587,7 +1626,7 @@ public sealed class Sts2Host
                 }
             var timelineBlocked = Get(timeline, "_inputBlocker") is Control { Visible: true };
             var skippedRewards = (Get(scope, "_skippedRewardButtons") as ICollection)?.Count;
-            var enabled = Walk(scope).Count(n => Visible(n) && n is NClickableControl { IsEnabled: true });
+            var enabled = nodes.Count(n => n is NClickableControl { IsEnabled: true } && Visible(n));
             var selectionOwner = scope is NCardGridSelectionScreen ? scope : NCombatRoom.Instance?.Ui.Hand as object;
             var player = Player;
             var hand = NCombatRoom.Instance?.Ui.Hand;
@@ -1595,7 +1634,9 @@ public sealed class Sts2Host
             {
                 Selection = SelectedCards(selectionOwner).Select(CardRef).Order(StringComparer.Ordinal).ToArray(),
                 Screen = scope.GetInstanceId(),
+                RunManager.Instance.IsInProgress,
                 Round = Combat?.RoundNumber,
+                Turn = player?.PlayerCombatState?.TurnNumber,
                 Phase = player?.PlayerCombatState?.Phase,
                 CombatManager.Instance.PlayerActionsDisabled,
                 Idle,
@@ -1620,7 +1661,7 @@ public sealed class Sts2Host
                 SkippedRewards = skippedRewards,
                 Complete = Get(scope, "IsComplete"),
                 SummaryAnimating = Get(scope, "_isAnimatingSummary"),
-                Text = Labels(scope, ancientChat).Take(100).ToArray()
+                Text = Labels(nodes, ancientChat).Take(100).ToArray()
             });
             if (key == _fingerprint)
                 return "";

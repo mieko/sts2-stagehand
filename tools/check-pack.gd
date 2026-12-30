@@ -4,17 +4,20 @@ extends SceneTree
 
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size() != 2 or not ProjectSettings.load_resource_pack(args[0]):
+	if args.size() != 3 or not ProjectSettings.load_resource_pack(args[0]):
 		fail("Could not load the RuntimeControl resource pack")
 		return
 
-	check_bridge.call_deferred(args[1])
+	check_bridge.call_deferred(args[1], args[2])
 
 
-func check_bridge(artifacts: String) -> void:
+func check_bridge(artifacts: String, profile: String) -> void:
 	var script := load("res://RuntimeControl/stagehand/bridge.gd") as GDScript
 	var adapter := load("res://RuntimeControl/sts2.gd") as GDScript
-	if script == null or not script.can_instantiate() or adapter == null or not adapter.can_instantiate():
+	if (
+		script == null or not script.can_instantiate()
+		or adapter == null or not adapter.can_instantiate()
+	):
 		fail("Could not load the packaged bridge and Sts2 adapter")
 		return
 
@@ -25,6 +28,8 @@ func check_bridge(artifacts: String) -> void:
 		"res://RuntimeControl/game.md",
 		"res://RuntimeControl/client.mjs",
 		"res://RuntimeControl/api.md",
+		"res://RuntimeControl/client.d.mts",
+		"res://RuntimeControl/stagehand.d.mts",
 	)
 	if result != OK:
 		fail("Could not load packaged Stagehand discovery assets: " + error_string(result))
@@ -34,6 +39,31 @@ func check_bridge(artifacts: String) -> void:
 	bridge.add_child(host)
 	if host.configure(bridge).is_empty():
 		fail("Could not register the packaged Sts2 adapter")
+		return
+
+	if bridge.enable(bridge.configuration().available) != OK:
+		fail("Could not install packaged capabilities")
+		return
+
+	var selected: Array = bridge.configuration().selected
+	if profile == "workshop":
+		if selected != [
+			"scene",
+			"object.read",
+			"screen",
+			"input",
+			"conditions",
+			"record.properties",
+		]:
+			fail("Unexpected Workshop capabilities")
+			return
+
+		for script_name in ["script", "object_access", "method_reader", "compat43_signals"]:
+			if FileAccess.file_exists("res://RuntimeControl/stagehand/" + script_name + ".gd"):
+				fail("Unexpected Workshop script: " + script_name)
+				return
+	elif "script" not in selected:
+		fail("Full package missing Script")
 		return
 
 	result = bridge.start("build-smoke", 0, "localhost")
@@ -51,12 +81,17 @@ func check_bridge(artifacts: String) -> void:
 
 	var discovery: Array = await request.request_completed
 	var page := (discovery[3] as PackedByteArray).get_string_from_utf8()
-	if discovery[0] != HTTPRequest.RESULT_SUCCESS or discovery[1] != 200 or "Slay the Spire 2" not in page:
+	if (
+		discovery[0] != HTTPRequest.RESULT_SUCCESS
+		or discovery[1] != 200 or "Slay the Spire 2" not in page
+	):
 		fail("Discovery did not identify Slay the Spire 2")
 		return
 
 	var routes := {
 		"/client.mjs": ["client.mjs", "text/javascript"],
+		"/client.d.mts": ["client.d.mts", "text/plain"],
+		"/stagehand.d.mts": ["stagehand.d.mts", "text/plain"],
 		"/api.md": ["docs/stagehand.md", "text/markdown"],
 		"/game.md": ["docs/api.md", "text/markdown"],
 	}
@@ -83,7 +118,9 @@ func check_bridge(artifacts: String) -> void:
 		fail("Could not restart the packaged bridge without a token: " + error_string(result))
 		return
 
-	print("Stagehand resource pack: Sts2 registration, discovery assets and listener restart passed")
+	print(
+		"Stagehand resource pack: Sts2 registration, discovery assets and listener restart passed"
+	)
 	quit()
 
 

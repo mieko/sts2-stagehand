@@ -1,14 +1,14 @@
 // Opens Settings and returns to the menu in a running qualification copy.
-// STAGEHAND_URL=http://127.0.0.1:PORT STAGEHAND_TOKEN=... node tools/prove.mjs
+// STAGEHAND_URL=http://127.0.0.1:PORT node tools/prove.mjs
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
-import { connect, GodotValue } from '../client/sts2.mjs';
+import { connectStagehand, GodotValue } from '../client/sts2.mjs';
 
-const game = await connect(process.env.STAGEHAND_URL, { token: process.env.STAGEHAND_TOKEN });
+const game = await connectStagehand(process.env.STAGEHAND_URL);
 try {
-  const tree = await game.root('SceneTree');
-  const input = await game.root('Input');
-  const screen = await game.root('Screen');
+  const tree = game.scene;
+  const input = game.input;
+  const screen = game.screen;
   const { root } = await tree.current();
   const menu = (await tree.query({ name: 'MainMenu' })).nodes[0].node;
   const settings = (await tree.query({ root: menu, name: 'SettingsScreen' })).nodes[0].node;

@@ -1,9 +1,23 @@
+import { RemoteService } from 'godot-stagehand';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ServiceSts2 as Sts2 } from './support/service.mjs';
 import { Sts2 as ClientSts2 } from '../client/sts2.mjs';
 import { fixture, uiFixture, button } from './support/fixtures.mjs';
 import { EventEmitter } from 'node:events';
+
+// A fast operation may already be complete on the first read, with no event to follow.
+function receiptClient(endpoint, waits = []) {
+  const client = new EventEmitter();
+  const remote = Object.assign(new RemoteService(client, 'test'), endpoint);
+  remote.subscribe = async () => async () => {};
+  const wait = remote.waitFor.bind(remote);
+  remote.waitFor = (predicate, options) => {
+    waits.push(options.timeoutMs);
+    return wait(predicate, options);
+  };
+  return new ClientSts2(client, remote);
+}
 
 test('gameplay navigation submits semantic operations through a client without Object', async () => {
   const calls = [];
@@ -13,6 +27,8 @@ test('gameplay navigation submits semantic operations through a client without O
       if (method === 'operate')
         return { operation: args.kind, status: 'accepted', completionTimeoutMs: 180_000 };
       return {
+        operation: args.operation,
+        status: 'completed',
         outcome: {
           operation: args.operation,
           status: 'completed',
@@ -21,9 +37,8 @@ test('gameplay navigation submits semantic operations through a client without O
       };
     },
   };
-  const game = new ClientSts2(new EventEmitter(), endpoint);
   const waits = [];
-  game.waitFor = async (_predicate, options) => waits.push(options.timeoutMs);
+  const game = receiptClient(endpoint, waits);
   game.setHumanDelay(400);
   await game.travel({ ref: 'room' });
   await game.openShop();
@@ -52,11 +67,14 @@ test('startRun uses the service completion allowance unless the caller overrides
     async invoke(method) {
       if (method === 'operate')
         return { operation: 'run', status: 'accepted', completionTimeoutMs: 200_000 };
-      return { outcome: { operation: 'run', status: 'completed' } };
+      return {
+        operation: 'run',
+        status: 'completed',
+        outcome: { operation: 'run', status: 'completed' },
+      };
     },
   };
-  const game = new ClientSts2(new EventEmitter(), endpoint);
-  game.waitFor = async (_predicate, options) => waits.push(options.timeoutMs);
+  const game = receiptClient(endpoint, waits);
   game.setHumanDelay(5000);
 
   await game.startRun();
@@ -110,12 +128,14 @@ test('dialogue autoskip defaults off and follows only its own client session', a
           requests.push(params);
           return { operation: 'dialogue', status: 'accepted' };
         }
-        return { outcome: { operation: 'dialogue', status: 'completed' } };
+        return {
+          operation: 'dialogue',
+          status: 'completed',
+          outcome: { operation: 'dialogue', status: 'completed' },
+        };
       },
     };
-    const game = new ClientSts2(new EventEmitter(), endpoint);
-    game.waitFor = async () => {};
-    return game;
+    return receiptClient(endpoint);
   }
   const first = facade(),
     second = facade();
@@ -142,9 +162,46 @@ test('an already-aborted local intent never submits a native action or service w
         assert.fail('No operation was submitted');
       },
     };
-    const game = new ClientSts2(new EventEmitter(), endpoint);
+    const client = new EventEmitter();
+    const game = new ClientSts2(client, Object.assign(new RemoteService(client, 'test'), endpoint));
     await assert.rejects(run(game), { name: 'AbortError' });
   }
+});
+
+test('batch waits read only the accepted receipt, including on the final change', async () => {
+  const client = new EventEmitter();
+  const endpoint = new RemoteService(client, 'test');
+  let changed;
+  let reads = 0;
+  endpoint.subscribe = async (event, listener) => {
+    assert.equal(event, 'changed');
+    changed = listener;
+    return async () => {};
+  };
+  endpoint.observe = async () => assert.fail('A receipt wait does not need the game state');
+  endpoint.invoke = async (method, params) => {
+    if (method === 'operate') return { operation: 'ours', status: 'accepted' };
+    assert.equal(method, 'operation');
+    assert.deepEqual(params, { operation: 'ours' });
+    if (++reads === 1) {
+      setImmediate(() => changed({ revision: 2 }));
+      return { operation: 'ours', status: 'running' };
+    }
+    return {
+      operation: 'ours',
+      status: 'choice_required',
+      outcome: {
+        operation: 'ours',
+        status: 'choice_required',
+        state: { screen: 'HandSelection', ready: true, choices: [] },
+        remaining: ['Strike'],
+      },
+    };
+  };
+  const result = await new ClientSts2(client, endpoint).playCards(['Defend', 'Strike']);
+  assert.equal(result.decision.kind, 'card_selection');
+  assert.deepEqual(result.remaining, ['Strike']);
+  assert.equal(reads, 2);
 });
 
 test('a local deadline does not cancel the accepted service work-order', async () => {
@@ -172,12 +229,15 @@ test('service completion budgets leave RPC parameters alone and explicit wait ov
       calls.push({ method, params });
       if (method === 'operate')
         return { operation: 'batch', status: 'accepted', completionTimeoutMs: 240_000 };
-      return { status: 'completed', outcome: { operation: 'batch', status: 'completed' } };
+      return {
+        operation: 'batch',
+        status: 'completed',
+        outcome: { operation: 'batch', status: 'completed' },
+      };
     },
   };
-  const game = new ClientSts2(new EventEmitter(), endpoint);
   const waits = [];
-  game.waitFor = async (_predicate, options) => waits.push(options.timeoutMs);
+  const game = receiptClient(endpoint, waits);
   await game.playCards(['Strike', 'Strike']);
   await game.playCards(['Strike'], { timeoutMs: 17 });
   assert.deepEqual(waits, [240_000, 17]);
@@ -186,6 +246,23 @@ test('service completion budgets leave RPC parameters alone and explicit wait ov
     ['operate', 'operation', 'operate', 'operation'],
   );
   assert.equal(calls[0].params.timeoutMs, undefined);
+});
+
+test('a lost submission reply cannot be recovered as an unrelated shared result', async () => {
+  for (const submit of [(game) => game.endTurn(), (game) => game.playCards(['Strike'])]) {
+    const client = new EventEmitter();
+    const endpoint = new RemoteService(client, 'test');
+    endpoint.invoke = async (method) => {
+      if (method === 'operation')
+        return { operation: 'previous', outcome: { status: 'completed' } };
+
+      throw new Error('Lost acceptance reply');
+    };
+    const game = new ClientSts2(client, endpoint);
+    await assert.rejects(submit(game), /Lost acceptance reply/);
+    await assert.rejects(game.recover(), { reason: 'submission_unknown' });
+    assert.equal((await game.operation()).operation, 'previous');
+  }
 });
 
 test('a fresh facade can passively recover the latest stopped choice without IDs or mutation', async () => {
@@ -211,7 +288,10 @@ test('a fresh facade can passively recover the latest stopped choice without IDs
       };
     },
   };
-  const result = await new ClientSts2(new EventEmitter(), endpoint).recover();
+  const result = await new ClientSts2(
+    new EventEmitter(),
+    Object.assign(new RemoteService(new EventEmitter(), 'test'), endpoint),
+  ).recover();
   assert.equal(result.status, 'choice_required');
   assert.deepEqual(result.remaining, ['Strike']);
   assert.equal(result.results[0].state.screen, 'before');
@@ -236,7 +316,8 @@ test('service receipt inspection is passive and preserves partial outcome facts'
       };
     },
   };
-  const game = new ClientSts2(new EventEmitter(), endpoint);
+  const client = new EventEmitter();
+  const game = new ClientSts2(client, Object.assign(new RemoteService(client, 'test'), endpoint));
   const receipt = await game.operation('work');
   assert.equal(receipt.outcome.selectedChoice.kind, 'select_card');
   assert.equal(receipt.outcome.results.length, 1);
@@ -270,6 +351,70 @@ test('an unavailable native post-action view reaches the facade as partial unkno
   assert.equal(recovered.status, 'unconfirmed');
   assert.equal(recovered.results[1].action, '2');
   assert.equal(cards.length, 2);
+});
+
+test('another client can replace a completed action before the first read', async () => {
+  const { game, endpoint, cards, listeners } = fixture({ finish: false });
+  const request = endpoint.invoke;
+  endpoint.invoke = async (...args) => {
+    const accepted = await request(...args);
+    // The host finishes our play and accepts another request before we see the reply.
+    await request('request', { kind: 'endTurn' });
+    return accepted;
+  };
+
+  const unavailable = { action: '1', reason: 'action_result_unavailable' };
+  const options = { timeoutMs: 100 };
+  await assert.rejects(game.play('Strike', 'Dummy', options), unavailable);
+  await assert.rejects(game.recover(options), unavailable);
+  assert.equal((await game.state()).pending.action, '2');
+  assert.deepEqual(cards, ['card0']);
+  assert.equal(listeners.size, 0);
+});
+
+test('replacement while waiting for a decision preserves the known action status', async () => {
+  const { game, endpoint, listeners } = fixture();
+  let reads = 0;
+  endpoint.observe = async () => {
+    if (++reads === 1) {
+      for (const notify of listeners) notify();
+      return { value: { pending: { action: 'mine', status: 'completed' }, ready: false } };
+    }
+
+    return { value: { pending: { action: 'theirs', status: 'failed' }, ready: true } };
+  };
+
+  await assert.rejects(game.waitForAction('mine', { timeoutMs: 100 }), {
+    action: 'mine',
+    actionStatus: 'completed',
+    reason: 'action_result_unavailable',
+  });
+  assert.equal(listeners.size, 0);
+});
+
+test('a delayed event is only a wakeup for a fresh action read', async () => {
+  const { game, endpoint, listeners } = fixture();
+  let reads = 0;
+  endpoint.observe = async () => {
+    if (++reads === 1) {
+      for (const notify of listeners) notify({ value: { pending: { action: 'old' } } });
+      return { value: { pending: { action: 'mine', status: 'running' }, ready: false } };
+    }
+
+    return {
+      value: {
+        screen: 'NRewardsScreen',
+        choices: [],
+        text: [],
+        pending: { action: 'mine', status: 'completed' },
+        ready: true,
+      },
+    };
+  };
+
+  const result = await game.waitForAction('mine', { timeoutMs: 100 });
+  assert.equal(result.status, 'completed');
+  assert.equal(result.action, 'mine');
 });
 
 test('queued operations wait for game completion; observations remain available', async () => {
@@ -1319,9 +1464,7 @@ for (const kind of ['play', 'buy', 'reward']) {
     const state = { screen: 'NCombatRoom', choices: [], ready: true, combat: { hand: [] } };
     const endpoint = {
       async observe() {
-        if (delivered) throw new Error('Connection lost after completed observation');
-        delivered = true;
-        return { value: { ...state, operation: { operation: 'batch', status: 'completed' } } };
+        assert.fail('No separate state read needed');
       },
       async subscribe() {
         return async () => {};
@@ -1330,7 +1473,11 @@ for (const kind of ['play', 'buy', 'reward']) {
         if (method === 'operate') return { operation: 'batch', status: 'accepted' };
         assert.equal(method, 'operation');
         assert.equal(params.operation, 'batch');
+        if (delivered) throw new Error('Connection lost after completed receipt');
+        delivered = true;
         return {
+          operation: 'batch',
+          status: 'completed',
           outcome: {
             status: 'completed',
             operation: 'batch',
@@ -1341,7 +1488,7 @@ for (const kind of ['play', 'buy', 'reward']) {
         };
       },
     };
-    const game = new ClientSts2(client, endpoint);
+    const game = new ClientSts2(client, Object.assign(new RemoteService(client, 'test'), endpoint));
     const result =
       kind === 'play'
         ? await game.playCards(['Defend'])
@@ -1511,7 +1658,7 @@ for (const manual of [false, true]) {
     assert.equal(choice.status, 'choice_required');
     assert.equal(choice.decision.combat.ready, false);
     assert.equal((await game.ready({ timeoutMs: 20 })).kind, 'card_selection');
-    assert.equal((await game.spectate({ timeoutMs: 20 })).boundary, 'choice_required');
+    assert.equal((await game.spectateOnce({ timeoutMs: 20 })).boundary, 'choice_required');
     assert.deepEqual(calls, [], 'Inspection does not choose cards');
     const selectedCards = await game.selectCards(['Astral Pulse+', 'Defend'], { timeoutMs: 20 });
     assert.equal(selectedCards.status, 'completed');

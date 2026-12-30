@@ -9,8 +9,6 @@ namespace Stagehand.Sts2;
 public static class Entry
 {
     private static readonly string LaunchToken = ConnectionSettings.NewToken();
-    private static readonly string[] DeveloperBuiltins =
-        ["Runtime", "SceneTree", "Object", "Screen", "Input", "Script", "PropertyRecorder"];
 
     private static ConnectionSettings _settings = new();
     private static Session? _session;
@@ -22,7 +20,9 @@ public static class Entry
     public static object? Information => _session is { } session ? new
     {
         Version = typeof(Entry).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion,
+#if !STAGEHAND_WORKSHOP
         DeveloperMode = session.Settings.DeveloperMode,
+#endif
         session.Details.Resources
     } : null;
 
@@ -31,8 +31,9 @@ public static class Entry
     public static void Init()
     {
         var tree = (SceneTree)Engine.GetMainLoop();
-        StagehandSettingsPanel.Install(tree, () => _settings, settings => Apply(tree, settings),
-            DescribeConnection, CopyConnectionDetails);
+        StagehandSettingsPanel.Install(tree,
+            () => new(_settings, _session?.Details.Url, _session?.Settings.DeveloperMode, _failure),
+            settings => Apply(tree, settings));
         tree.Connect(SceneTree.SignalName.ProcessFrame, Callable.From(() => Initialize(tree)),
             (uint)GodotObject.ConnectFlags.OneShot);
     }
@@ -44,9 +45,11 @@ public static class Entry
             System.IO.Directory.CreateDirectory(DataDirectory);
             System.IO.File.Delete(ConnectionFile);
             _settings = ConnectionSettings.Load(SettingsFile);
-            var effective = EffectiveSettings(_settings, out _);
+            var effective = EffectiveSettings(_settings);
             if (effective.Enabled)
                 ChangeSession(tree, effective);
+
+            _failure = null;
         }
         catch (Exception error)
         {
@@ -55,12 +58,19 @@ public static class Entry
         }
     }
 
-    private static string Apply(SceneTree tree, ConnectionSettings settings)
+    private static string? Apply(SceneTree tree, ConnectionSettings settings)
     {
+        // Retry startup from disk. A failed settings load may have left only defaults in memory.
+        if (_failure != null && settings == _settings)
+        {
+            Initialize(tree);
+            return _failure;
+        }
+
         try
         {
             settings.Validate();
-            var effective = EffectiveSettings(settings, out var overridden);
+            var effective = EffectiveSettings(settings);
             var unchanged = _session?.Settings == effective || (_session == null && !effective.Enabled);
             if (unchanged)
             {
@@ -77,7 +87,7 @@ public static class Entry
 
             _settings = settings;
             _failure = null;
-            return overridden ? "Settings saved. Launch overrides are still active." : "Settings applied.";
+            return null;
         }
         catch (Exception error)
         {
@@ -143,20 +153,32 @@ public static class Entry
             bridge.Set("app_name", "Slay the Spire 2");
             tree.Root.AddChild(bridge);
             Check((Error)bridge.Call("serve_client", "res://RuntimeControl/game.md",
-                "res://RuntimeControl/client.mjs", "res://RuntimeControl/api.md").AsInt32(), "discovery assets");
-            Check((Error)bridge.Call("enable_builtins", settings.DeveloperMode
-                ? DeveloperBuiltins : Array.Empty<string>()).AsInt32(), "builtins");
+                "res://RuntimeControl/client.mjs", "res://RuntimeControl/api.md",
+                "res://RuntimeControl/client.d.mts", "res://RuntimeControl/stagehand.d.mts")
+                .AsInt32(), "discovery assets");
+            if (settings.ToolsEnabled)
+            {
+                var available = bridge.Call("configuration").AsGodotDictionary()["available"].AsGodotArray();
+                if (available.Contains("script") != ConnectionSettings.IncludesScript)
+                    throw new InvalidOperationException("Install the matching Stagehand DLL and PCK together");
+
+                string[] features = ConnectionSettings.IncludesScript
+                    ? available.Select(name => name.AsString()).ToArray()
+                    : ["scene", "object.read", "screen", "input", "conditions", "record.properties"];
+                Check((Error)bridge.Call("enable", Variant.From(features)).AsInt32(), "Stagehand features");
+            }
             var host = Sts2Host.Install(bridge, tree);
-            var token = settings.RequireAccessToken
+            var token = settings.UsesToken
                 ? string.IsNullOrEmpty(settings.AccessToken) ? LaunchToken : settings.AccessToken
                 : null;
 
             Listen(bridge, settings.Address, settings.Port, token);
 
             var port = bridge.Call("get_port").AsInt32();
-            var url = ConnectionUrl(settings.Address, port);
-            var details = new ConnectionDetails(url, settings.RequireAccessToken, token,
-                new Resources(url + "/api.md", url + "/game.md", url + "/client.mjs"));
+            var url = ConnectionOrigin(settings.Address, port);
+            var details = new ConnectionDetails(url, token,
+                new Resources(url + "/api.md", url + "/game.md", url + "/client.mjs",
+                    url + "/client.d.mts", url + "/stagehand.d.mts"));
             return new Session(bridge, host, settings, port, details);
         }
         catch
@@ -181,9 +203,8 @@ public static class Entry
         bridge.QueueFree();
     }
 
-    private static ConnectionSettings EffectiveSettings(ConnectionSettings result, out bool overridden)
+    private static ConnectionSettings EffectiveSettings(ConnectionSettings result)
     {
-        var saved = result;
         if (OS.HasEnvironment("STAGEHAND_PORT"))
             result = result with
             {
@@ -196,11 +217,10 @@ public static class Entry
                 ListenAddress = OS.GetEnvironment("STAGEHAND_LISTEN")
             };
 
+#if !STAGEHAND_WORKSHOP
         if (OS.HasEnvironment("STAGEHAND_DEVELOPER"))
-            result = result with
-            {
-                DeveloperMode = bool.Parse(OS.GetEnvironment("STAGEHAND_DEVELOPER"))
-            };
+            result = result with { DeveloperMode = bool.Parse(OS.GetEnvironment("STAGEHAND_DEVELOPER")) };
+#endif
 
         if (OS.HasEnvironment("STAGEHAND_TOKEN"))
         {
@@ -208,28 +228,19 @@ public static class Entry
             result = result with { RequireAccessToken = token.Length > 0, AccessToken = token };
         }
 
-        overridden = result != saved;
         result.Validate();
-        return result.RequireAccessToken && !string.IsNullOrEmpty(result.AccessToken)
+        return result.UsesToken && !string.IsNullOrEmpty(result.AccessToken)
             ? result : result with { AccessToken = null };
     }
 
-    private sealed record Resources(string ApiDocs, string GameDocs, string JsEntrypoint);
-    private sealed record ConnectionDetails(string Url, bool RequireAccessToken, string? Token, Resources Resources)
+    private sealed record Resources(string ApiDocs, string GameDocs, string JsEntrypoint,
+        string Types, string StagehandTypes);
+    private sealed record ConnectionDetails(string Origin, string? Token, Resources Resources)
     {
-        public string ForClipboard()
-        {
-            if (Token == null)
-                return Url;
-
-            return "Connection information for Slay the Spire 2 over Stagehand:\n" +
-                $"Stagehand Address: {Url}\n" +
-                $"JS Client: {Resources.JsEntrypoint}\nStagehand API: {Resources.ApiDocs}\n" +
-                $"Slay the Spire 2 API: {Resources.GameDocs}\nAccess Token: {Token}";
-        }
+        public string Url => ConnectionSettings.ConnectionUrl(Origin, Token);
     }
 
-    private static string ConnectionUrl(string address, int port)
+    private static string ConnectionOrigin(string address, int port)
     {
         var host = address switch
         {
@@ -255,36 +266,10 @@ public static class Entry
             options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 
         using var stream = new StreamWriter(System.IO.File.Open(ConnectionFile, options));
-        stream.Write(JsonSerializer.Serialize(details, new JsonSerializerOptions
+        stream.Write(JsonSerializer.Serialize(new { details.Url, details.Resources }, new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase
         }));
-    }
-
-    private static (string Summary, bool Available) DescribeConnection()
-    {
-        if (_session is not { } session)
-            return (_failure == null ? "Stagehand is disabled." : "Could not start Stagehand: " + _failure, false);
-
-        var auth = session.Details.RequireAccessToken ? "Access token required" : "No access token required";
-        var summary = $"{session.Details.Url} · {auth}";
-        var saved = _settings.RequireAccessToken && !string.IsNullOrEmpty(_settings.AccessToken)
-            ? _settings : _settings with { AccessToken = null };
-        if (session.Settings != saved)
-            summary += "\nLaunch overrides active · Developer Mode " + (session.Settings.DeveloperMode ? "on" : "off");
-        else if (session.Settings.DeveloperMode)
-            summary += " · Developer Mode on";
-
-        return (summary, true);
-    }
-
-    private static string CopyConnectionDetails()
-    {
-        if (_session == null)
-            return _failure ?? "Stagehand is disabled.";
-
-        DisplayServer.ClipboardSet(_session.Details.ForClipboard());
-        return "Connection details copied.";
     }
 
     private static void Check(Error error, string operation)

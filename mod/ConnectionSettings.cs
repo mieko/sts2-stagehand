@@ -10,8 +10,25 @@ public sealed record ConnectionSettings
 {
     public bool Enabled { get; init; } = true;
     public bool DeveloperMode { get; init; }
+
+#if STAGEHAND_WORKSHOP
+    public const bool IncludesScript = false;
+#else
+    public const bool IncludesScript = true;
+#endif
+
+    [JsonIgnore]
+    public bool ToolsEnabled => !IncludesScript || DeveloperMode;
+
     public bool AllowRemoteConnections { get; init; }
-    public bool RequireAccessToken { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RequireAccessToken { get; init; }
+
+    [JsonIgnore]
+    public bool UsesToken => RequireAccessToken ??
+        (AllowRemoteConnections || Address != "localhost" || !string.IsNullOrEmpty(AccessToken) || DeveloperMode);
+
     public string? AccessToken { get; init; }
     public string? ListenAddress { get; init; }
     public int Port { get; init; } = 27120;
@@ -26,15 +43,8 @@ public sealed record ConnectionSettings
         if (!File.Exists(file))
             return new ConnectionSettings();
 
-        using var document = JsonDocument.Parse(File.ReadAllText(file));
-        var settings = document.RootElement.Deserialize<ConnectionSettings>(JsonOptions)
+        var settings = JsonSerializer.Deserialize<ConnectionSettings>(File.ReadAllText(file), JsonOptions)
             ?? throw new InvalidDataException("Settings must be a JSON object");
-        var needsDefaultToken = settings.DeveloperMode || settings.AllowRemoteConnections
-            || !string.IsNullOrEmpty(settings.AccessToken)
-            || (settings.ListenAddress != null && settings.Address != "localhost");
-        if (needsDefaultToken && !document.RootElement.TryGetProperty("requireAccessToken", out _))
-            settings = settings with { RequireAccessToken = true };
-
         settings.Validate();
         return settings;
     }
@@ -68,10 +78,10 @@ public sealed record ConnectionSettings
                 || (listenIp.AddressFamily == AddressFamily.InterNetworkV6 && listenIp.ScopeId != 0)))
             throw new InvalidDataException("Listen address must be localhost, *, or an IP address without an interface scope");
 
-        if (AllowRemoteConnections && !RequireAccessToken)
+        if (AllowRemoteConnections && !UsesToken)
             throw new InvalidDataException("Remote connections require an access token");
 
-        if (!RequireAccessToken && Address != "localhost")
+        if (!UsesToken && Address != "localhost")
             throw new InvalidDataException("Tokenless connections require the localhost listen address");
 
         if (!AllowRemoteConnections && Address != "localhost"
@@ -81,6 +91,9 @@ public sealed record ConnectionSettings
         if (AccessToken?.IndexOfAny(['\r', '\n', '\0']) >= 0)
             throw new InvalidDataException("Access Token must be a single line of text");
     }
+
+    public static string ConnectionUrl(string origin, string? token) =>
+        token == null ? origin : origin + "/#token=" + Uri.EscapeDataString(token);
 
     public static string NewToken() => RandomNumberGenerator.GetString(
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 20);

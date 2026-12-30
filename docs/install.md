@@ -20,27 +20,27 @@ The game manages modded saves and any first-launch save-copy prompt. This mod do
 not copy, reset or edit profiles. Remove `RuntimeControl` to uninstall; the game's
 modded saves remain.
 
-## Settings and connection details
+## Settings and connection URL
 
 After launch, the gameplay API is available at **http://localhost:27120**
 without an access token. Open **Settings → Stagehand** to see the active
 address or change how clients connect.
 
 - **Enable Stagehand** starts or stops the service.
-- **Allow Remote Connections** permits a non-loopback listener and turns on
-  **Require Access Token**. It uses all network interfaces unless you set an
-  explicit listen address.
-- **Require Access Token** is off by default for the localhost listener.
-- **Access Token** sets a shared key that persists across launches. When
-  authentication is required, leave it blank to use a launch-generated key.
-- **Developer Mode** exposes arbitrary code execution and debugger tools. It defaults off.
+- **Allow Remote Connections** listens on all interfaces unless an explicit
+  address is configured. Remote connections always require a token.
+- **Developer Mode** is available only in the full build. It enables arbitrary
+  code execution and debugger tools and defaults off.
+- Workshop includes scene and property inspection, screenshots, property
+  recording, keyboard/mouse control and named InputMap actions whenever enabled.
+  It has no separate mode switch.
 
-Select **Copy** beside **Connection Details** to copy the active address. If
-authentication is enabled, it also copies the token and links to the matching
-client and APIs. These details are also in `RuntimeControl/connection.json` in
-the game's user-data directory.
+Select **Copy** beside **Connection URL** and paste the whole URL into
+`connect()`. The address shown in settings includes `#token=...` when required.
+If you change a switch, **Apply** replaces **Copy** until you save or undo the
+change. The private `RuntimeControl/connection.json` file in the game's user-data
+directory includes the same URL as `url` and separate links in `resources`.
 
-Select **Apply** to save and activate changes to the switches or token field.
 Finish any active gameplay action first. Changes to the running connection
 disconnect clients and clear the previous session's references and operation
 receipt.
@@ -75,11 +75,13 @@ omitted. `port: 0` selects an available port. The `enabled` key controls whether
 Stagehand starts.
 Invalid settings stop startup and report the cause in the game log.
 
-For launcher integration, `STAGEHAND_TOKEN`, `STAGEHAND_PORT`, `STAGEHAND_LISTEN`
-and `STAGEHAND_DEVELOPER` override their corresponding settings. They are not
+Workshop never enables a debugger, even with `developerMode` set. Keep the DLL and PCK together and remove the previous mod folder before replacing it.
+
+For launcher integration, `STAGEHAND_TOKEN`, `STAGEHAND_PORT` and `STAGEHAND_LISTEN`
+override their corresponding settings. The full build also accepts `STAGEHAND_DEVELOPER`. They are not
 required for normal installation. An explicitly empty `STAGEHAND_TOKEN` disables
 authentication when the effective listen address is `localhost` and remote
-connections are off. Only the key set in the **Access Token** field or `settings.json`
+connections are off. Only a key set in `settings.json`
 persists. Generated and environment-supplied keys are session settings.
 
 ## Compatibility and recovery

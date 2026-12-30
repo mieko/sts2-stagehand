@@ -22,22 +22,36 @@ internal static class SettingsTest
     {
         var fresh = ConnectionSettings.Load(file);
         Check(fresh.Enabled && fresh.Address == "localhost" && fresh.Port == 27120
-              && !fresh.DeveloperMode && !fresh.RequireAccessToken && fresh.AccessToken == null,
+              && !fresh.DeveloperMode && !fresh.UsesToken && fresh.AccessToken == null,
             "fresh install enables tokenless semantic access on dual loopback");
+        Check(fresh.ToolsEnabled == !ConnectionSettings.IncludesScript,
+            "Workshop exposes its fixed tools and the full debugger is opt-in");
+        fresh.Save(file);
+        Check(!ConnectionSettings.Load(file).DeveloperMode, "saving defaults never opts into the debugger");
+        (fresh with { AllowRemoteConnections = true }).Save(file);
+        var switched = ConnectionSettings.Load(file);
+        Check(switched.UsesToken && !(switched with { AllowRemoteConnections = false }).UsesToken,
+            "remote authentication follows the listener without changing local defaults");
+        const string origin = "http://[::1]:27120";
+        Check(ConnectionSettings.ConnectionUrl(origin, null) == origin, "plain local connection URL");
+        Check(ConnectionSettings.ConnectionUrl(origin, "a+b /?&#=%🦊") ==
+            origin + "/#token=a%2Bb%20%2F%3F%26%23%3D%25%F0%9F%A6%8A", "one encoded credential");
         File.WriteAllText(file, "{\"port\":0}");
-        Check(!ConnectionSettings.Load(file).RequireAccessToken, "a local config can rely on the tokenless default");
+        Check(!ConnectionSettings.Load(file).UsesToken, "a local config can rely on the tokenless default");
         File.WriteAllText(file, "{\"accessToken\":\"my-key\"}");
-        Check(ConnectionSettings.Load(file).RequireAccessToken, "a supplied key opts into access tokens");
+        Check(ConnectionSettings.Load(file).UsesToken, "a supplied key opts into access tokens");
         File.WriteAllText(file, "{\"accessToken\":\"saved-key\",\"requireAccessToken\":false}");
         var inactive = ConnectionSettings.Load(file);
-        Check(!inactive.RequireAccessToken && inactive.AccessToken == "saved-key", "explicit authentication choice wins");
+        Check(!inactive.UsesToken && inactive.AccessToken == "saved-key", "explicit authentication choice wins");
         File.WriteAllText(file, "{\"developerMode\":true,\"port\":0}");
-        Check(ConnectionSettings.Load(file).RequireAccessToken, "a developer config with no auth setting still requires a token");
+        Check(ConnectionSettings.Load(file).ToolsEnabled,
+            "full tools require opt-in and restricted tools remain available");
+        Check(ConnectionSettings.Load(file).UsesToken, "a developer config with no auth setting still requires a token");
         File.WriteAllText(file, "{\"developerMode\":true,\"requireAccessToken\":false}");
-        Check(!ConnectionSettings.Load(file).RequireAccessToken, "a developer config can still explicitly choose tokenless loopback");
+        Check(!ConnectionSettings.Load(file).UsesToken, "a developer config can still explicitly choose tokenless loopback");
         File.WriteAllText(file, "{\"allowRemoteConnections\":true}");
         var remote = ConnectionSettings.Load(file);
-        Check(remote.Address == "*" && remote.RequireAccessToken, "a remote config with no auth setting still requires a token");
+        Check(remote.Address == "*" && remote.UsesToken, "a remote config with no auth setting still requires a token");
         File.WriteAllText(file, "{\"allowRemoteConnections\":true,\"requireAccessToken\":false}");
         var rejectedRemote = false;
         try { ConnectionSettings.Load(file); }
@@ -45,7 +59,7 @@ internal static class SettingsTest
         Check(rejectedRemote, "a remote config cannot explicitly choose tokenless access");
         File.WriteAllText(file, "{\"port\":0,\"listenAddress\":\"::1\",\"enabled\":false}");
         var settings = ConnectionSettings.Load(file);
-        Check(settings.Port == 0 && settings.Address == "::1" && !settings.Enabled && settings.RequireAccessToken,
+        Check(settings.Port == 0 && settings.Address == "::1" && !settings.Enabled && settings.UsesToken,
             "an explicit IP config with no auth setting still requires a token");
         Check((settings with { AllowRemoteConnections = true }).Address == "::1", "explicit address wins");
         (new ConnectionSettings { RequireAccessToken = false }).Validate();

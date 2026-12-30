@@ -8,6 +8,7 @@ namespace Stagehand.Sts2;
 internal sealed class WorkflowService(
     Func<JsonObject> read,
     Func<JsonObject, JsonObject> request,
+    Func<string, bool> isActionRunning,
     Action<JsonObject> activate,
     Action<string> browse,
     Action<string> travel,
@@ -209,11 +210,21 @@ internal sealed class WorkflowService(
         JsonObject result;
         try
         {
-            var state = await Wait(s => Text(s["pending"], "action") == action
-                && Text(s["pending"], "status") is not ("accepted" or "running")
-                && (Flag(s, "ready") || Text(s["pending"], "status") is "failed" or "cancelled"));
-            result = Result(Text(state["pending"], "status"), state);
-            result["error"] = Copy(state["pending"]?["error"]);
+            while (true)
+            {
+                var state = isActionRunning(action) ? null : Read();
+                var pending = state?["pending"];
+                var status = Text(pending, "status");
+                if (Text(pending, "action") == action && status is not ("accepted" or "running")
+                    && (Flag(state, "ready") || status is "failed" or "cancelled"))
+                {
+                    result = Result(status, state);
+                    result["error"] = Copy(pending?["error"]);
+                    break;
+                }
+
+                await NextFrame();
+            }
         }
         catch (Exception error) { result = Unconfirmed(error); }
         result["action"] = action;
@@ -426,7 +437,7 @@ internal sealed class WorkflowService(
         var plays = args["plays"] as JsonArray ?? throw new ArgumentException("plays must be a list");
         var results = new JsonArray();
         var endTurn = Flag(args, "endTurn");
-        var last = Result("completed", Read());
+        JsonObject? last = null;
         for (var index = 0; index < plays.Count; index++)
         {
             JsonObject? result = null;
@@ -480,6 +491,7 @@ internal sealed class WorkflowService(
                 return ended;
             }
         }
+        last ??= Result("completed", Read());
         if (endTurn && last["state"]?["combat"] != null)
         {
             try

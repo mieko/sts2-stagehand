@@ -1,5 +1,6 @@
 {
   "name": "sts2-stagehand",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "dependencies": {
@@ -10,6 +11,7 @@
   "scripts": {
     "test": "npm run test:settings && npm run test:workflows && node --test test/*.test.mjs",
     "test:presentation": "node --test test/presentation.test.mjs",
+    "test:types": "node test/types.mjs",
     "test:host": "dotnet run --project test/PublicCardList.test.csproj",
     "test:selection": "dotnet run --project test/SelectionNative.test.csproj",
     "test:launcher": "node --test test/launcher.test.mjs",
@@ -17,15 +19,14 @@
     "test:registration": "node test/registration.mjs",
     "build": "node tools/build.mjs",
     "package": "node tools/package.mjs",
-    "format:check": "prettier --check \"client/**/*.mjs\" \"tools/**/*.mjs\" \"test/**/*.mjs\" \"docs/**/*.md\" README.md package.json",
-    "test:settings": "dotnet run --project test/Settings.test.csproj"
+    "format:check": "prettier --check \"client/**/*.{mjs,mts}\" \"tools/**/*.mjs\" \"test/**/*.{mjs,mts}\" \"docs/**/*.md\" README.md package.json",
+    "test:settings": "dotnet run --project test/Settings.test.csproj && dotnet run --project test/Settings.test.csproj -p:DefineConstants=STAGEHAND_WORKSHOP"
   },
   "devDependencies": {
     "@zip.js/zip.js": "2.25.0",
     "esbuild": "0.28.2",
     "prettier": "3.10.1"
   },
-  "version": "0.1.0",
   "license": "MIT",
   "engines": {
     "node": ">=22"

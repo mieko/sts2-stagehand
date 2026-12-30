@@ -1,4 +1,4 @@
-import { connect } from 'godot-stagehand';
+import { defineGame, createSpectator } from 'godot-stagehand';
 import { cardVariant, deckChanges } from './cards.mjs';
 import { present } from './present.mjs';
 import { decisionKind, choiceView, decisionView } from './decision.mjs';
@@ -44,43 +44,19 @@ function serviceOutcome(outcome) {
   return result;
 }
 
-// Rediscovery and decoded references must share the same FIFO and spectator state.
-const facades = new WeakMap();
-export const sts2Wrappers = {
-  Sts2(remote) {
-    let objects = facades.get(remote.client);
-    if (!objects) {
-      objects = new Map();
-      facades.set(remote.client, objects);
-    }
-    if (!objects.has(remote.id)) objects.set(remote.id, new Sts2(remote.client, remote));
-
-    return objects.get(remote.id);
-  },
+export const sts2 = {
+  label: 'Sts2',
+  contract: 'Sts2',
+  version: '2',
+  requires: ['request', 'operate', 'operation', 'inspect'],
+  bind: (remote) => new Sts2(remote.client, remote),
 };
 
-export async function connectSts2({ url = 'http://localhost:27120', ...options } = {}) {
-  const client =
-    options.client ??
-    (await connect(url, {
-      ...options,
-      wrappers: { ...sts2Wrappers, ...options.wrappers },
-    }));
-  client.wrappers.Sts2 ??= sts2Wrappers.Sts2;
-  try {
-    const game = await client.findObject('Sts2');
-    if (!game) throw new Error('The adapter-local Sts2 host is not loaded');
-
-    if (!(game instanceof Sts2)) {
-      throw new Error('The host must register the Sts2 type; reload the matching mod/client');
-    }
-
-    return game;
-  } catch (error) {
-    if (!options.client) client.close();
-    throw error;
-  }
-}
+export const connect = defineGame({
+  address: 'http://localhost:27120',
+  services: { sts2 },
+  root: 'sts2',
+});
 
 export class Sts2 {
   #tail = Promise.resolve();
@@ -88,14 +64,24 @@ export class Sts2 {
   #humanDelayMs = 0;
   #autoSkipDialogue = false;
   #deckBeforeCombat;
-  #spectatorLast;
-  #spectatorWaiting = false;
-  #spectatorPosition = 0;
-  #lastOperation;
-  #lastAction;
+  #lastSubmission;
   constructor(client, endpoint) {
     this.client = client;
     this.endpoint = endpoint;
+    Object.assign(
+      this,
+      createSpectator(
+        (match, options) => this.endpoint.waitFor(match, options),
+        (state) =>
+          isSettledObservation(state)
+            ? {
+                key: observationKey(state),
+                boundary: observationBoundary(state),
+                view: present(decisionView(state)),
+              }
+            : null,
+      ),
+    );
   }
   async state() {
     return (await this.endpoint.observe()).value;
@@ -129,11 +115,21 @@ export class Sts2 {
   async recover(options) {
     options?.signal?.throwIfAborted();
     await this.#tail;
+    const submission = this.#lastSubmission;
+    if (submission?.missingReceipt) {
+      const error = new Error(
+        'No receipt for this move. Check the game state before acting again.',
+      );
+      error.reason = 'submission_unknown';
+      throw error;
+    }
+
     let outcome;
-    if (this.#lastAction) outcome = await this.#waitAction(this.#lastAction, options);
+    if (submission?.action) outcome = await this.#waitAction(submission.action, options);
     else {
-      const receipt = await this.operation(this.#lastOperation);
-      this.#lastOperation = receipt.operation;
+      // Only a fresh connection can fall back to the latest shared operation.
+      const receipt = await this.operation(submission?.operation);
+      this.#lastSubmission ??= { operation: receipt.operation };
       outcome = await this.#waitOperation(receipt, options);
     }
     return {
@@ -243,15 +239,14 @@ export class Sts2 {
 
   async #operate(kind, params, options) {
     options?.signal?.throwIfAborted();
-    this.#lastOperation = undefined;
-    this.#lastAction = undefined;
+    this.#lastSubmission = { missingReceipt: true };
     const accepted = await this.endpoint.invoke('operate', {
       kind,
       ...params,
       humanDelayMs: this.#humanDelayMs,
       autoSkipDialogue: this.#autoSkipDialogue,
     });
-    this.#lastOperation = accepted.operation;
+    this.#lastSubmission = { operation: accepted.operation };
     return this.#waitOperation(accepted, options);
   }
 
@@ -259,13 +254,16 @@ export class Sts2 {
     try {
       let receipt = accepted;
       if (['accepted', 'running'].includes(accepted.status)) {
-        await this.waitFor(
-          (state) =>
-            state.operation?.operation === accepted.operation &&
-            !['accepted', 'running'].includes(state.operation.status),
-          { ...options, timeoutMs: options?.timeoutMs ?? accepted.completionTimeoutMs ?? 60_000 },
+        receipt = await this.waitFor(
+          (current) =>
+            current.operation === accepted.operation &&
+            !['accepted', 'running'].includes(current.status),
+          {
+            ...options,
+            read: () => this.operation(accepted.operation),
+            timeoutMs: options?.timeoutMs ?? accepted.completionTimeoutMs ?? 60_000,
+          },
         );
-        receipt = await this.operation(accepted.operation);
       }
       return receipt.outcome;
     } catch (error) {
@@ -649,101 +647,19 @@ export class Sts2 {
     this.client.close();
   }
   async screenshot() {
-    return (await this.client.root('Screen')).capture();
+    if (!this.client.screen) throw new Error('Screen capture unavailable');
+    return this.client.screen.capture();
   }
 
-  async waitFor(predicate, { timeoutMs = 30_000, signal } = {}) {
-    if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647)
-      throw new RangeError('timeoutMs must be a finite nonnegative 32-bit duration');
-
-    signal?.throwIfAborted();
-    let wake,
-      unsubscribe,
-      finished = false,
-      rejectStop;
-    const stopped = new Promise((_, reject) => {
-      rejectStop = reject;
-    });
-    const timer = setTimeout(
-      () =>
-        rejectStop(
-          new DecisionTimeoutError(
-            'Decision wait timed out; no game action was cancelled or retried',
-          ),
-        ),
-      timeoutMs,
-    );
-    const closed = () => rejectStop(new Error('Stagehand disconnected while waiting'));
-    const aborted = () => rejectStop(signal.reason);
-    const removed = (item) => {
-      if (item.method === 'objects.removed' && item.params.object === this.endpoint.id)
-        rejectStop(new Error('Observation endpoint was removed'));
-    };
-    this.client.on('close', closed);
-    this.client.on('notification', removed);
-    signal?.addEventListener('abort', aborted, { once: true });
-    const setup = this.endpoint
-      .subscribe('changed', () => wake?.())
-      .then((cancel) => {
-        // Setup can complete after a timeout/abort. That subscription still belongs
-        // to this wait and must not survive it.
-        if (finished) cancel().catch(() => {});
-        else unsubscribe = cancel;
-      });
+  async waitFor(predicate, options) {
     try {
-      await Promise.race([setup, stopped]);
-      while (true) {
-        let notify;
-        const changed = new Promise((resolve) => {
-          notify = resolve;
-        });
-        wake = notify;
-        const state = await Promise.race([this.state(), stopped]);
-        if (predicate(state)) return state;
-
-        await Promise.race([changed, stopped]);
-      }
-    } finally {
-      finished = true;
-      clearTimeout(timer);
-      this.client.off('close', closed);
-      this.client.off('notification', removed);
-      signal?.removeEventListener('abort', aborted);
-      // The client detaches local routing synchronously; remote acknowledgment
-      // must not extend this wait's deadline or cancellation.
-      unsubscribe?.().catch(() => {});
-    }
-  }
-
-  async spectate({ after, ...options } = {}) {
-    if (this.#spectatorWaiting)
-      throw new Error('This observer is already waiting; await or abort that spectate call');
-
-    if (after !== undefined && after !== this.#spectatorLast?.frame)
-      throw new Error(
-        'Pass the last frame returned by this observer; a reconnect starts a new continuation',
-      );
-
-    this.#spectatorWaiting = true;
-    try {
-      const prior = this.#spectatorLast?.key;
-      const state = await this.waitFor(
-        (state) => isSettledObservation(state) && observationKey(state) !== prior,
-        options,
-      );
-      const frame = {
-        position: ++this.#spectatorPosition,
-        boundary: observationBoundary(state),
-        view: present(decisionView(state)),
-      };
-      this.#spectatorLast = { frame, key: observationKey(state) };
-      return frame;
+      return await this.endpoint.waitFor(predicate, options);
     } catch (error) {
-      if (error instanceof DecisionTimeoutError) return null;
-
-      throw error;
-    } finally {
-      this.#spectatorWaiting = false;
+      if (error.name !== 'TimeoutError' || options?.signal?.aborted) throw error;
+      throw new DecisionTimeoutError(
+        'Decision wait timed out; no game action was cancelled or retried',
+        { cause: error },
+      );
     }
   }
 
@@ -760,10 +676,9 @@ export class Sts2 {
     options?.signal?.throwIfAborted();
     await this.#pace();
     options?.signal?.throwIfAborted();
-    this.#lastAction = undefined;
-    this.#lastOperation = undefined;
+    this.#lastSubmission = { missingReceipt: true };
     const accepted = await this.endpoint.invoke('request', { kind, ...params });
-    this.#lastAction = accepted.action;
+    this.#lastSubmission = { action: accepted.action };
     try {
       return await this.#waitAction(accepted.action, options);
     } catch (error) {
@@ -772,13 +687,32 @@ export class Sts2 {
     }
   }
 
-  async #waitAction(action, options) {
+  async #waitAction(action, { signal, timeoutMs = 60_000 } = {}) {
+    let completed = false;
     const state = await this.waitFor(
-      (state) =>
-        state.pending?.action === action &&
-        !['accepted', 'running'].includes(state.pending.status) &&
-        (state.ready || ['failed', 'cancelled'].includes(state.pending.status)),
-      { ...options, timeoutMs: options?.timeoutMs ?? 60_000 },
+      ({ pending, ready }) => {
+        // Events only wake this wait. Each observation reads the host's single action slot.
+        if (!pending) return false;
+
+        if (pending.action !== action) {
+          const error = new Error(
+            `The result for action ${action} is no longer available. Check the current decision before acting again.`,
+          );
+          error.action = action;
+          error.reason = 'action_result_unavailable';
+          if (completed) error.actionStatus = 'completed';
+
+          throw error;
+        }
+
+        if (pending.status === 'completed') completed = true;
+
+        return (
+          ['failed', 'cancelled'].includes(pending.status) ||
+          (ready && !['accepted', 'running'].includes(pending.status))
+        );
+      },
+      { signal, timeoutMs },
     );
     return { action, status: state.pending.status, error: state.pending.error, state };
   }

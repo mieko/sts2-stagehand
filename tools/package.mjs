@@ -33,7 +33,10 @@ export async function packageMod({
       new BlobReader(new Blob([await readFile(join(artifacts, file))])),
     );
 
-  const target = join(output, `sts2-stagehand-${version}.zip`);
+  const profile = await readFile(join(artifacts, 'profile.txt'), 'utf8');
+  if (!['full', 'workshop'].includes(profile)) throw new Error('Unknown build profile');
+  const suffix = profile === 'workshop' ? '-workshop' : '';
+  const target = join(output, `sts2-stagehand-${version}${suffix}.zip`);
   await writeFile(target, new Uint8Array(await (await zip.close()).arrayBuffer()));
   return target;
 }

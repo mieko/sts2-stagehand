@@ -2,7 +2,7 @@
 import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { connectSts2 } from './sts2.mjs';
+import { connect } from './sts2.mjs';
 
 const require = createRequire(import.meta.url);
 const defaultDirectory = fileURLToPath(new URL('../.local/instance/', import.meta.url));
@@ -29,11 +29,9 @@ export async function connectLocal({
 
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    url = `http://127.0.0.1:${port}`;
+    url = `http://127.0.0.1:${port}/#token=${encodeURIComponent(session.token)}`;
   }
-  return connectSts2({
-    url,
-    token: session.token,
+  return connect(url, {
     WebSocket: globalThis.WebSocket ?? require('ws'),
     ...options,
   });

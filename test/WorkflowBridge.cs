@@ -20,6 +20,7 @@ while (Console.ReadLine() is { } line)
                     sessions[session] = service = new WorkflowService(
                         () => Call(session, "read", null).AsObject(),
                         args => Call(session, "request", args).AsObject(),
+                        _ => false, // JS fixtures expose native progress only through read.
                         choice => Call(session, "activate", choice),
                         owner => Call(session, "browse", JsonValue.Create(owner)),
                         room => Call(session, "travel", JsonValue.Create(room)),

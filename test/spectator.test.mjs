@@ -30,9 +30,9 @@ test('a historical service choice does not label later human-driven positions as
   );
   const result = await game.collectLoot();
   assert.equal(result.status, 'choice_required');
-  const first = await game.spectate();
+  const first = await game.spectateOnce();
   assert.equal(first.boundary, 'choice_required');
-  const next = game.spectate({ after: first, timeoutMs: 100 });
+  const next = game.spectateOnce({ timeoutMs: 100 });
   // Human input progresses without submitting another service operation.
   update({ screen: 'NMapScreen', ready: true, text: [], choices: [], map: [] });
   const frame = await next;
@@ -53,8 +53,8 @@ test('spectate is passive and waits past text/layout churn for a new settled hum
   const { game, update, calls } = uiFixture(initial, () =>
     assert.fail('Spectating must not activate input'),
   );
-  const first = await game.spectate();
-  const waiting = game.spectate({ after: first, timeoutMs: 100 });
+  await game.spectateOnce();
+  const waiting = game.spectateOnce({ timeoutMs: 100 });
   update({
     ...initial,
     text: ['Typing...'],
@@ -71,10 +71,26 @@ test('spectate is passive and waits past text/layout churn for a new settled hum
   // No adapter-tracked pending action: ordinary human interaction is observable.
   update({ ...initial, player: { gold: 20 } });
   const second = await waiting;
-  assert.equal(second.position, first.position + 1);
   assert.equal(second.view.player.gold, 20);
   assert.equal(second.boundary, 'settled_position');
   assert.deepEqual(calls, []);
+});
+
+test('spectate distinguishes an extra turn with the same round and hand', async () => {
+  const initial = {
+    screen: 'NCombatRoom',
+    ready: true,
+    text: [],
+    choices: [],
+    combat: { round: 2, turn: 2, ready: true, hand: [], enemies: [] },
+  };
+  const { game, update } = uiFixture(initial, () => assert.fail());
+  await game.spectateOnce();
+  const next = game.spectateOnce({ timeoutMs: 100 });
+  update({ ...initial, combat: { ...initial.combat, turn: 3 } });
+  const { combat } = (await next).view;
+  assert.equal(combat.round, 2);
+  assert.equal(combat.turn, 3);
 });
 
 test('spectate exposes the host-reported enemy-turn choice on its original endTurn', async () => {
@@ -89,7 +105,7 @@ test('spectate exposes the host-reported enemy-turn choice on its original endTu
     },
     () => assert.fail('No choice may be made'),
   );
-  const frame = await game.spectate();
+  const frame = await game.spectateOnce();
   assert.equal(frame.boundary, 'choice_required');
   assert.equal(frame.view.pending.action, 'end');
   assert.equal(frame.view.kind, 'card_selection');
@@ -105,9 +121,10 @@ test('spectate waits through accepted/running action states and reports per-acti
     choices: [],
   };
   const { game, update } = uiFixture(initial, () => assert.fail());
-  const first = await game.spectate();
+  const stream = game.spectate({ signal: AbortSignal.timeout(2000) });
+  assert.equal((await stream.next()).value.view.player.energy, 3);
   let delivered = false;
-  const next = game.spectate({ after: first, timeoutMs: 100 });
+  const next = stream.next();
   next.then(() => {
     delivered = true;
   });
@@ -123,7 +140,8 @@ test('spectate waits through accepted/running action states and reports per-acti
     player: { energy: 2 },
     pending: { action: 'play', kind: 'play', status: 'completed' },
   });
-  const result = await next;
+  const result = (await next).value;
+  await stream.return();
   assert.equal(result.view.player.energy, 2);
   assert.equal(result.boundary, 'settled_position');
   assert.equal(result.batchComplete, undefined);
@@ -139,12 +157,11 @@ test('spectate does not normalize forced presentation and keeps one latest in-me
     },
     () => assert.fail('An observer must not open the mandatory chest'),
   );
-  const first = await game.spectate();
-  const waiting = game.spectate({ after: first, timeoutMs: 100 });
-  await assert.rejects(game.spectate({ after: first }), /already waiting/);
+  await game.spectateOnce();
+  const waiting = game.spectateOnce({ timeoutMs: 100 });
+  await assert.rejects(game.spectateOnce(), /already waiting/);
   update({ screen: 'NMapScreen', ready: true, choices: [], text: [], map: [] });
   const second = await waiting;
-  await assert.rejects(game.spectate({ after: first }), /last frame/);
   assert.equal(second.view.kind, 'map');
   assert.deepEqual(calls, []);
 });
@@ -152,9 +169,9 @@ test('spectate does not normalize forced presentation and keeps one latest in-me
 test('spectate idleness returns null; cancellation and disconnect reject, all cleaning listeners without stopping the action queue', async () => {
   for (const mode of ['timeout', 'abort', 'disconnect']) {
     const { game, client, listeners } = fixture();
-    await game.spectate();
+    await game.spectateOnce();
     const control = new AbortController();
-    const waiting = game.spectate({ timeoutMs: 15, signal: control.signal });
+    const waiting = game.spectateOnce({ timeoutMs: 15, signal: control.signal });
     await new Promise((resolve) => setTimeout(resolve, 1));
     if (mode === 'abort') control.abort();
     if (mode === 'disconnect') client.emit('close');
@@ -179,12 +196,11 @@ test('idle spectating retains its continuation and does not hide request failure
     text: [],
   };
   const { game, update, calls } = uiFixture(initial, () => assert.fail('No spectator input'));
-  const first = await game.spectate();
-  assert.equal(await game.spectate({ after: first, timeoutMs: 5 }), null);
-  const successor = game.spectate({ after: first, timeoutMs: 100 });
+  await game.spectateOnce();
+  assert.equal(await game.spectateOnce({ timeoutMs: 5 }), null);
+  const successor = game.spectateOnce({ timeoutMs: 100 });
   update({ ...initial, player: { gold: 20 } });
   const second = await successor;
-  assert.equal(second.position, first.position + 1);
   assert.equal(second.view.player.gold, 20);
   assert.deepEqual(calls, []);
   const broken = new Sts2(new EventEmitter(), {
@@ -195,7 +211,7 @@ test('idle spectating retains its continuation and does not hide request failure
       throw new Error('RPC request timed out');
     },
   });
-  await assert.rejects(broken.spectate(), /RPC request timed out/);
+  await assert.rejects(broken.spectateOnce(), /RPC request timed out/);
 });
 
 test('aborting an observation with an in-flight read releases its subscription promptly', async () => {
@@ -241,7 +257,7 @@ test('aborting during subscription setup cleans a subscription that becomes read
   };
   const game = new Sts2(client, endpoint),
     control = new AbortController();
-  const waiting = game.spectate({ signal: control.signal, timeoutMs: 100 });
+  const waiting = game.spectateOnce({ signal: control.signal, timeoutMs: 100 });
   control.abort();
   await assert.rejects(waiting, { name: 'AbortError' });
   release();
@@ -266,8 +282,8 @@ test('removed observation endpoints terminate the wait and clean the subscriptio
     },
   };
   const game = new Sts2(client, endpoint);
-  const waiting = game.spectate({ timeoutMs: 100 });
-  client.emit('notification', { method: 'objects.removed', params: { object: 'adapter' } });
+  const waiting = game.spectateOnce({ timeoutMs: 100 });
+  client.emit('notification', { method: 'references.retired', params: { id: 'adapter' } });
   await assert.rejects(waiting, /endpoint was removed/);
   assert.equal(unsubscribed, 1);
   assert.equal(client.listenerCount('notification'), 0);
@@ -291,7 +307,7 @@ test('spectator idle result is not extended by a delayed unsubscribe acknowledgm
     },
   };
   const game = new Sts2(client, endpoint);
-  const waiting = game.spectate({ timeoutMs: 5 });
+  const waiting = game.spectateOnce({ timeoutMs: 5 });
   let settled = false;
   waiting.then(() => {
     settled = true;

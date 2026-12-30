@@ -64,6 +64,8 @@ test(
       'RuntimeControl.pck',
       'RuntimeControl.json',
       'client.mjs',
+      'client.d.mts',
+      'stagehand.d.mts',
       'README.md',
       'LICENSE',
     ])
@@ -86,7 +88,7 @@ test(
     const session = JSON.parse(await readFile(join(root, 'session.json'), 'utf8'));
     assert.ok(session.pid > 0);
     assert.ok(session.token.length > 20);
-    for (const name of ['RuntimeControl.pck', 'client.mjs'])
+    for (const name of ['RuntimeControl.pck', 'client.mjs', 'client.d.mts', 'stagehand.d.mts'])
       assert.equal(await readFile(join(macos, 'mods/RuntimeControl', name), 'utf8'), name);
   },
 );

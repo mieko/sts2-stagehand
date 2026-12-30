@@ -98,6 +98,8 @@ export async function launch({
     'RuntimeControl.pck',
     'RuntimeControl.json',
     'client.mjs',
+    'client.d.mts',
+    'stagehand.d.mts',
     'docs',
     'LICENSE',
     'README.md',

@@ -22,6 +22,8 @@ func _init() -> void:
 	var files := {
 		"sts2.gd": get_script().resource_path.get_base_dir().path_join("../mod/sts2.gd"),
 		"client.mjs": args[1].path_join("client.mjs"),
+		"client.d.mts": args[1].path_join("client.d.mts"),
+		"stagehand.d.mts": args[1].path_join("stagehand.d.mts"),
 		"api.md": args[1].path_join("docs/stagehand.md"),
 		"game.md": args[1].path_join("docs/api.md"),
 	}

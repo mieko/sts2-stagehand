@@ -6,6 +6,7 @@
     <RootNamespace>Stagehand.Sts2</RootNamespace>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <ImplicitUsings>enable</ImplicitUsings>
+    <DefineConstants Condition="'$(StagehandProfile)' == 'workshop'">$(DefineConstants);STAGEHAND_WORKSHOP</DefineConstants>
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>

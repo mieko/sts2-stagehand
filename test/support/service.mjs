@@ -1,3 +1,4 @@
+import { RemoteService } from 'godot-stagehand';
 import { after } from 'node:test';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -142,7 +143,7 @@ export class ServiceSts2 extends Sts2 {
         return endpoint.invoke(method, args);
       },
     };
-    super(client, wrapped);
+    super(client, Object.assign(new RemoteService(client, endpoint.id), wrapped));
   }
 }
 
