@@ -27,6 +27,7 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Nodes.Screens.Timeline;
+using MegaCrit.Sts2.Core.Nodes.Screens.Timeline.UnlockScreens;
 using MegaCrit.Sts2.Core.Runs.History;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
@@ -355,6 +356,12 @@ public sealed class Sts2Host
 
         return true;
     }
+
+    // Close clears CurrentUnlockScreen before the fade. Opening another epoch
+    // can interrupt the backstop tween that the outgoing panel awaits before exiting.
+    private static bool UnlockClosing(NTimelineScreen? timeline) =>
+        timeline != null && Get(timeline, "_unlockScreenHolder") is Node holder
+        && holder.GetChildren().OfType<NUnlockScreen>().Any(panel => !ReferenceEquals(panel, timeline.CurrentUnlockScreen));
 
     private static bool IsTimelineOverlay(Node node)
     {
@@ -899,7 +906,9 @@ public sealed class Sts2Host
             var combat = Combat;
             var timeline = scene.OfType<NTimelineScreen>().FirstOrDefault(Visible);
             var inspectEpoch = timeline == null ? null : Get(timeline, "_inspectScreen") as Control;
-            var timelineBusy = timeline != null && Get(timeline, "_inputBlocker") is not Control { Visible: false };
+            var unlockClosing = UnlockClosing(timeline);
+            var timelineBusy = unlockClosing
+                || timeline != null && Get(timeline, "_inputBlocker") is not Control { Visible: false };
             var isUnlock = timeline?.CurrentUnlockScreen != null && ReferenceEquals(scope, timeline.CurrentUnlockScreen);
             var menu = NGame.Instance?.MainMenu;
             var canNavigate = !RunManager.Instance.IsInProgress && NGame.Instance?.Transition?.InTransition != true
@@ -928,6 +937,9 @@ public sealed class Sts2Host
             var dialogueHitbox = Get(dialogueLayout, "_dialogueHitbox") as Control;
             var ancientChat = ChatAvailable(dialogueHitbox);
             var (controls, choices) = ReadChoices(scope, nodes, isUnlock, skippedRewards, ancientChat);
+            if (unlockClosing && scope is NTimelineScreen or NUnlockScreen)
+                choices = [];
+
             var map = scope is NMapScreen ? nodes.OfType<NMapPoint>().Where(p => p.Point != null)
                 .Select(p => new
                 {
@@ -1019,7 +1031,7 @@ public sealed class Sts2Host
                 Timeline = timeline == null ? null : new
                 {
                     Busy = timelineBusy,
-                    BackEnabled = Get(timeline, "_backButton") is NClickableControl { IsEnabled: true },
+                    BackEnabled = !unlockClosing && Get(timeline, "_backButton") is NClickableControl { IsEnabled: true },
                     CanReturnToMenu = canNavigate
                 },
                 Epoch = scope is not NEpochInspectScreen ? null : new
@@ -1678,6 +1690,7 @@ public sealed class Sts2Host
                 InventoryOpen = NMerchantRoom.Instance?.Inventory?.IsOpen,
                 InTransition = NGame.Instance?.Transition?.InTransition,
                 TimelineBlocked = timelineBlocked,
+                UnlockClosing = UnlockClosing(timeline),
                 TimelineQueued = timeline?.IsScreenQueued(),
                 SkippedRewards = skippedRewards,
                 Complete = Get(scope, "IsComplete"),

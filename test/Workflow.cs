@@ -278,6 +278,43 @@ var cases = new (string Name, Action Test)[]
             g.Equal(g.Clicks.Single(), "continue");
         }
     }),
+    ("unlock confirmation waits through cleanup, including a queued panel of the same type", () =>
+    {
+        var g = new Game();
+        g.Unlock("first");
+        g.Submit("""{"kind":"choose","choice":{"ref":"first"}}""");
+        g.Tick();
+        g.Is("running");
+        g.Tick(() => g.State["screen"] = "NUnlockCardsScreen");
+        g.Is("running");
+        g.Tick(() => g.Unlock("second"));
+        g.Is("observed_change");
+        g.Equal(g.Clicks.Single(), "first");
+
+        g.Submit("""{"kind":"choose","choice":{"ref":"second"}}""");
+        g.Tick();
+        g.Is("running");
+        g.Tick(() =>
+        {
+            g.State["ready"] = true;
+            g.State["choices"] = JsonNode.Parse("""[{"ref":"epoch","type":"NEpochSlot","enabled":true}]""");
+        });
+        g.Is("observed_change");
+        g.Equal(g.Clicks.Last(), "second");
+    }),
+    ("stuck unlock cleanup times out without replay or a second epoch activation", () =>
+    {
+        var g = new Game();
+        g.Unlock("confirm");
+        g.Submit("""{"kind":"choose","choice":{"ref":"confirm"}}""");
+        for (var frame = 0; frame < 82; frame++)
+            g.Tick();
+        g.Is("unconfirmed");
+        g.Submit("""{"kind":"choose","choice":{"ref":"epoch"}}""");
+        g.Tick();
+        g.Is("failed");
+        g.Equal(g.Clicks.Single(), "confirm");
+    }),
     ("unchanged ending input is unconfirmed despite a historical completed combat action", () =>
     {
         var g = new Game();
@@ -946,6 +983,22 @@ sealed class Game
         {
             ["atMainMenu"] = false, ["canReturnToMenu"] = true,
             ["menuTop"] = top, ["menuDepth"] = 2, ["pendingEpochReveals"] = 3
+        };
+    }
+    public void Unlock(string id)
+    {
+        State["combat"] = null;
+        State["screen"] = "NUnlockCardsScreen";
+        State["ready"] = true;
+        State["choices"] = new JsonArray(new JsonObject
+        {
+            ["ref"] = id, ["type"] = "NUnlockConfirmButton", ["enabled"] = true
+        });
+        OnChoose = _ =>
+        {
+            State["screen"] = "NTimelineScreen";
+            State["ready"] = false;
+            State["choices"] = new JsonArray();
         };
     }
     public void Ending()

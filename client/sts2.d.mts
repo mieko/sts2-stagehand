@@ -92,6 +92,7 @@ export class Sts2 {
   revealEpoch(epoch: PickByName, options?: WaitOptions): Promise<Outcome>;
   inspectEpoch(epoch: PickByName, options?: WaitOptions): Promise<Outcome>;
   closeEpoch(options?: WaitOptions): Promise<Outcome>;
+  /** Wait for this panel to leave. The next decision can be another queued unlock. */
   confirmUnlock(options?: WaitOptions): Promise<Outcome>;
   returnToMenu(options?: WaitOptions): Promise<Outcome>;
   /** Destructive. Abandons the current single-player run. */

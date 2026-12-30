@@ -417,6 +417,11 @@ Console.WriteLine("Crystal Sphere rules: all five native item kinds and both gol
 // These native menus initialize Godot resources on reflected instance access.
 // Check their adapter bindings without constructing engine-owned screens.
 var nativeFlags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+var unlockHolder = typeof(MegaCrit.Sts2.Core.Nodes.Screens.Timeline.NTimelineScreen)
+    .GetField("_unlockScreenHolder", nativeFlags);
+if (unlockHolder == null || !typeof(Godot.Node).IsAssignableFrom(unlockHolder.FieldType))
+    throw new Exception("Timeline no longer exposes the holder used to observe outgoing unlock panels");
+
 var standardField = typeof(MegaCrit.Sts2.Core.Nodes.Screens.MainMenu.NSingleplayerSubmenu)
     .GetField("_standardButton", nativeFlags);
 var soloField = typeof(MegaCrit.Sts2.Core.Nodes.Screens.MainMenu.NMainMenu)
