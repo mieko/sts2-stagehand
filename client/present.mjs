@@ -28,6 +28,7 @@ function groupChoices(choices = [], diagnostics = false) {
         label: choice.label,
         kind: choice.kind,
         enabled: choice.enabled,
+        skipped: choice.type === 'NRewardButton' ? choice.skipped : undefined,
         selected: diagnostics || cardChoice ? choice.selected : (choice.selected ?? undefined),
         blockedReason: diagnostics
           ? choice.blockedReason
@@ -98,29 +99,44 @@ function cardView(card) {
   return view;
 }
 
+const fragmentSymbols = {
+  CrystalSphereCardReward: 'C',
+  CrystalSphereCurse: '!',
+  CrystalSphereGold: 'G',
+  CrystalSpherePotion: 'P',
+  CrystalSphereRelic: 'R',
+};
+
+function sphereSymbol({ enabled, detail }) {
+  if (detail.hidden) return enabled ? '?' : '#';
+  if (!detail.revealedItem) return '.';
+  return fragmentSymbols[detail.revealedItem] ?? '*';
+}
+
 function sphereView(sphere) {
   if (!sphere) return undefined;
 
   const { cells = [], tools, ...state } = sphere;
   const xs = [...new Set(cells.map((c) => c.detail.x))].sort((a, b) => a - b);
   const ys = [...new Set(cells.map((c) => c.detail.y))].sort((a, b) => a - b);
-  const lookup = new Map(cells.map((c) => [`${c.detail.x},${c.detail.y}`, c.detail]));
+  const lookup = new Map(cells.map((c) => [`${c.detail.x},${c.detail.y}`, sphereSymbol(c)]));
+  const line = (values) => values.map((v) => String(v).padStart(3)).join('');
   return {
     ...state,
-    grid: {
-      columns: xs,
-      rows: ys.map((y) => ({
-        y,
-        cells: xs.map((x) => {
-          const cell = lookup.get(`${x},${y}`);
-          return !cell ? null : cell.hidden ? '?' : (cell.revealedItem ?? '.');
-        }),
-      })),
-      legend: {
-        '?': 'covered',
-        '.': 'uncovered empty',
-        itemNames: 'visible fragments, not necessarily a whole revealed item',
-      },
+    grid: [
+      line(['y/x', ...xs]),
+      ...ys.map((y) => line([y, ...xs.map((x) => lookup.get(`${x},${y}`) ?? ' ')])),
+    ].join('\n'),
+    legend: {
+      '?': 'covered target',
+      '#': 'covered, disabled',
+      '.': 'empty',
+      C: 'card reward',
+      '!': 'curse',
+      G: 'gold',
+      P: 'potion',
+      R: 'relic',
+      '*': 'other fragment',
     },
   };
 }

@@ -92,12 +92,24 @@ Get fresh objects after a fight or reconnect.
 | Combat             | `play('Defend')`, `usePotion(potion, target)`, `endTurn()`                                        |
 | Deck               | `deck({ upgrades: true })` previews upgrades. `piles()` shows what's left to draw, not the order. |
 | Event or rest site | Pick an enabled option from `decision.choices` and call `choose(choice)`.                         |
+| Crystal Sphere     | Print `game.present(decision).crystalSphere.grid`. Aim `divineCell({ x, y })` at a `?`.           |
 | Map                | Pick a room from `decision.nextRooms` and call `travel(room)`.                                    |
 | Rewards            | `collectLoot()` takes gold and opens the ordinary card reward without picking a card.             |
 | Card offer         | `inspectCard(offer, { upgrades: true })` previews it. `pickCard(offer)` takes it.                 |
 | Treasure           | `takeRelic(offer)` or `declineRelic()` when allowed.                                              |
 | Shop               | `buy(offer)` or `removeCard(card)`. Check for new offers after a purchase.                        |
 | Game over          | `finishResults()` advances the results screen. Check for unlocks.                                 |
+
+## Crystal Sphere
+
+Read **x** across the top and **y** down the left, starting at zero.
+`setDivinationTool('big')` selects a centered 3×3 clipped at the edges.
+`'small'` reveals just the center. Switching is free. Each reveal costs one
+charge, even if some neighbors are already open.
+
+The legend identifies visible fragments. Only fully uncovered items appear in
+`revealedItems`. For structured data, use `decision.crystalSphere.cells` and
+`rules.itemSizes`. Pass an enabled cell's `detail` to `game.divineCell()`.
 
 ## When a move needs another choice
 

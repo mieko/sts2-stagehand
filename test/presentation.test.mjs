@@ -81,6 +81,26 @@ test('compact recovery marks retained state as historical when a new position co
 import { Sts2 } from '../client/sts2.mjs';
 import { button } from './support/fixtures.mjs';
 
+test('identical enabled card rewards retain which pack was skipped', async () => {
+  const { decisionView } = await import('../client/decision.mjs');
+  const pack = (ref, skipped) => ({
+    ...button(ref, 'NRewardButton', 'Add a card', { category: 'CardReward' }),
+    skipped,
+  });
+  const d = decisionView({
+    screen: 'NRewardsScreen',
+    choices: [pack('first', true), pack('second', false)],
+  });
+  const { choices } = new Sts2(null, null).present(d);
+  assert.deepEqual(
+    choices.map(({ ref, enabled, skipped }) => [ref, enabled, skipped]),
+    [
+      ['first', true, true],
+      ['second', true, false],
+    ],
+  );
+});
+
 test('ordinary card views omit absent metadata while diagnostics preserve its meaning and raw history', () => {
   const card = {
     ref: 'offer-card',
@@ -576,11 +596,43 @@ test('compact sphere shows each visible cell once, full revealed items separatel
   const result = present(d);
   assert.equal(result.choices.length, 0);
   assert.equal(result.crystalSphere.cells, undefined);
-  assert.equal(result.crystalSphere.grid.rows.length, 11);
-  assert.equal(result.crystalSphere.grid.rows[0].cells[5], 'CrystalSphereGold');
-  assert.equal(result.crystalSphere.grid.rows[0].cells[4], '?');
+  const lines = result.crystalSphere.grid.split('\n');
+  assert.equal(lines.length, 12);
+  assert.equal(lines[0], 'y/x  0  1  2  3  4  5  6  7  8  9 10');
+  assert.equal(lines[1], '  0  ?  ?  ?  ?  ?  G  ?  ?  ?  ?  ?');
+  assert.equal(lines[11], ' 10  ?  ?  ?  ?  ?  ?  ?  ?  ?  ?  ?');
+  assert.match(result.crystalSphere.legend.G, /gold/);
   assert.deepEqual(result.crystalSphere.revealedItems, []);
   assert.ok(JSON.stringify(result).length < JSON.stringify(d).length / 4);
+});
+
+test('sphere uses coordinates, never hidden contents, and keeps completed items distinct', async () => {
+  const { decisionView } = await import('../client/decision.mjs');
+  const { present } = await import('../client/present.mjs');
+  const completed = [{ type: 'CrystalSphereCardReward', x: 2, y: 3, width: 2, height: 2 }];
+  const choices = ['CardReward', 'Relic', 'Potion', 'Curse', null, 'Gold', 'Potion'].map(
+    (kind, x) => ({
+      ref: String(x),
+      type: 'NCrystalSphereCell',
+      enabled: x === 5,
+      detail: { x, y: 4, hidden: x >= 5, revealedItem: kind && 'CrystalSphere' + kind },
+    }),
+  );
+  const d = decisionView({
+    screen: 'NCrystalSphereScreen',
+    choices: choices.reverse(),
+    crystalSphere: { remaining: 1, revealedItems: completed },
+  });
+  const view = present(d).crystalSphere;
+  assert.equal(view.grid, 'y/x  0  1  2  3  4  5  6\n  4  C  R  P  !  .  ?  #');
+  assert.deepEqual(view.revealedItems, completed);
+  assert.deepEqual(
+    d.crystalSphere.cells.filter((c) => c.enabled).map((c) => c.detail.x),
+    [5],
+  );
+  choices[1].detail.revealedItem = null;
+  choices[0].detail.revealedItem = null;
+  assert.deepEqual(present(d).crystalSphere, view);
 });
 
 test('compact combat retains actionable context and material choice without repeated effect/relic prose', async () => {

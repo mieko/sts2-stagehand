@@ -6,6 +6,9 @@ using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.Potions;
+using MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent;
+using MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereItems;
 using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using MegaCrit.Sts2.Core.Models.Enchantments;
 using MegaCrit.Sts2.Core.Runs;
@@ -374,9 +377,8 @@ if (typeof(MegaCrit.Sts2.Core.Nodes.GodotExtensions.NClickableControl).GetProper
 Console.WriteLine("Native Ancient bindings: actual advance hitbox and current-line fields present; no caption matching");
 
 var sphereProjection = typeof(Sts2Host).GetMethod("SphereCellInfo", BindingFlags.Static | BindingFlags.NonPublic)!;
-var sphereCell = new MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereCell(4, 5);
-sphereCell.SetItem((MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereItem)Shell(
-    typeof(MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereItems.CrystalSphereGold)));
+var sphereCell = new CrystalSphereCell(4, 5);
+sphereCell.SetItem(new CrystalSphereGold(false));
 (bool Enabled, object Detail) ProjectCell(bool finished) => ((bool, object))sphereProjection.Invoke(null, [sphereCell, finished])!;
 var activeCell = ProjectCell(false);
 if (!activeCell.Enabled || activeCell.Detail.GetType().GetProperty("RevealedItem")!.GetValue(activeCell.Detail) != null)
@@ -394,6 +396,23 @@ var revealedCell = ProjectCell(false);
 if (revealedCell.Enabled || (string)revealedCell.Detail.GetType().GetProperty("RevealedItem")!.GetValue(revealedCell.Detail)! != "CrystalSphereGold")
     throw new Exception("An uncovered cell is inspection data, not another reveal action");
 Console.WriteLine("Crystal Sphere cells: active→finished eligibility, covered-grid retention and hidden-item guard passed");
+
+var sphereRules = typeof(Sts2Host).GetField("SphereRules", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null);
+var rules = System.Text.Json.JsonSerializer.SerializeToElement(sphereRules, System.Text.Json.JsonSerializerOptions.Web);
+CrystalSphereItem[] variants = [
+    (CrystalSphereCardReward)Shell(typeof(CrystalSphereCardReward)), new CrystalSphereCurse(),
+    new CrystalSphereGold(false), new CrystalSphereGold(true),
+    new CrystalSpherePotion(PotionRarity.Common), new CrystalSpherePotion(PotionRarity.Rare),
+    new CrystalSphereRelic()
+];
+foreach (var kind in variants.GroupBy(item => item.GetType().Name))
+{
+    var sizes = rules.GetProperty("itemSizes").GetProperty(kind.Key).EnumerateArray()
+        .Select(size => (size[0].GetInt32(), size[1].GetInt32())).ToHashSet();
+    if (!sizes.SetEquals(kind.Select(item => (item.Size.X, item.Size.Y))))
+        throw new Exception($"Crystal Sphere public footprints disagree with native {kind.Key}");
+}
+Console.WriteLine("Crystal Sphere rules: all five native item kinds and both gold and potion sizes passed");
 
 // These native menus initialize Godot resources on reflected instance access.
 // Check their adapter bindings without constructing engine-owned screens.

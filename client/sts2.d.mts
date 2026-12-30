@@ -81,7 +81,9 @@ export class Sts2 {
   openCardReward(options?: WaitOptions): Promise<Outcome>;
   takeRelic(offer: PickByName, options?: WaitOptions): Promise<Outcome>;
   declineRelic(options?: WaitOptions): Promise<Outcome>;
+  /** Switch for free. Small covers one cell, big a centered 3×3 clipped at the board edges. */
   setDivinationTool(tool: 'big' | 'small', options?: WaitOptions): Promise<Outcome>;
+  /** Spend one charge at an enabled covered cell. Pass its detail from decision.crystalSphere.cells. */
   divineCell(cell: { x: number; y: number }, options?: WaitOptions): Promise<ActionOutcome>;
 
   startRun(options?: WaitOptions & { character?: string }): Promise<Outcome>;
@@ -305,6 +307,8 @@ export interface MapPoint extends Ref {
 interface ButtonChoice extends Ref {
   label: string;
   enabled: boolean;
+  /** A skipped reward can still be enabled and reopened. */
+  skipped?: boolean;
   cardRef?: string | null;
   offerRef?: string | null;
   selected?: boolean | null;
@@ -345,11 +349,14 @@ export type ChoiceKind =
   | 'divine_cell'
   | 'ui';
 
+type Footprint = [width: number, height: number];
+
 type Cell = {
   x: number;
   y: number;
   hidden: boolean;
   highlighted: boolean;
+  /** Visible fragment kind. Only revealedItems establishes completion. */
   revealedItem: string | null;
 };
 
@@ -417,9 +424,19 @@ export interface State {
   } | null;
   timeline: { busy: boolean; backEnabled: boolean; canReturnToMenu: boolean } | null;
   crystalSphere: {
+    rules: {
+      tools: { small: Footprint; big: Footprint };
+      center: 'enabled_covered_cell';
+      edges: 'clip';
+      revealCost: number;
+      switchCost: number;
+      /** Possible sizes by revealedItem kind, independent of this board's placements. */
+      itemSizes: Partial<Record<string, Footprint[]>>;
+    };
     remaining: number;
     tool: string | null;
     finished: boolean;
+    /** Fully uncovered items only. */
     revealedItems:
       | {
           type: string;
@@ -473,7 +490,10 @@ type Position<T> =
 export type Decision = Omit<State, 'combat' | 'choices' | 'timeline' | 'crystalSphere'> & {
   choices: Choice[];
   timeline?: NonNullable<State['timeline']> & { epochs: Choice[] };
-  crystalSphere?: NonNullable<State['crystalSphere']> & { cells: Choice[]; tools: Choice[] };
+  crystalSphere?: NonNullable<State['crystalSphere']> & {
+    cells: Extract<Choice, { kind: 'divine_cell' }>[];
+    tools: Choice[];
+  };
   nextRooms?: MapPoint[];
   offers?: Choice[];
   canDecline?: boolean;
@@ -681,11 +701,9 @@ export type Presentation = Position<CompactCombat> & {
   unlock: (Omit<NonNullable<State['unlock']>, 'cards'> & { cards: CompactCard[] }) | null;
   timeline?: NonNullable<State['timeline']> & { history: { completed: number; locked: number } };
   crystalSphere?: NonNullable<State['crystalSphere']> & {
-    grid: {
-      columns: number[];
-      rows: { y: number; cells: (string | null)[] }[];
-      legend: Record<string, string>;
-    };
+    /** ASCII board. Columns are x, rows are y, and ? marks legal centers. */
+    grid: string;
+    legend: Record<string, string>;
   };
   text?: string[];
   pending?: State['pending'];

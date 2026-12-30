@@ -25,6 +25,15 @@ await game.play('Strike', 0);
 // @ts-expect-error A passive state is not a normalized decision.
 (await game.state()).kind;
 const view = present(d, { map: true });
+if (d.crystalSphere && view.crystalSphere) {
+  console.log(view.crystalSphere.grid.split('\n'), view.crystalSphere.legend);
+  for (const cell of d.crystalSphere.cells) {
+    const kind = cell.detail.revealedItem;
+    if (kind) console.log(d.crystalSphere.rules.itemSizes[kind]);
+  }
+  const target = d.crystalSphere.cells.find((cell) => cell.enabled);
+  if (target) await game.divineCell(target.detail);
+}
 if (view.player) console.log(view.player.maxPotions - view.player.potions.length);
 for (const relic of view.player?.relics ?? []) {
   console.log(relic.name, relic.counter?.toFixed(0));
@@ -70,6 +79,7 @@ for (const choice of d.choices) {
 }
 if (frame?.view.kind === 'combat') console.log(frame.view.combat.turn, frame.view.combat.drawCount);
 for (const choice of view.choices) {
+  if (choice.kind === 'card_reward' && choice.enabled && !choice.skipped) console.log(choice.ref);
   if (choice.kind === 'select_card') console.log(choice.refs[0], choice.count);
 }
 const receipt = await game.operation();

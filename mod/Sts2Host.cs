@@ -11,6 +11,7 @@ using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Potions;
 using MegaCrit.Sts2.Core.Entities.Merchant;
+using MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereItems;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.Models;
@@ -442,6 +443,25 @@ public sealed class Sts2Host
         };
         return GodotObject.IsInstanceValid(hitbox) ? hitbox : control;
     }
+
+    // Public width × height possibilities. Never consult a placed item's size or
+    // origin to describe a fragment, even when part of it is visible.
+    private static readonly object SphereRules = new
+    {
+        Tools = new { Small = new[] { 1, 1 }, Big = new[] { 3, 3 } },
+        Center = "enabled_covered_cell",
+        Edges = "clip",
+        RevealCost = 1,
+        SwitchCost = 0,
+        ItemSizes = new Dictionary<string, int[][]>
+        {
+            [nameof(CrystalSphereCardReward)] = [[2, 2]],
+            [nameof(CrystalSphereCurse)] = [[2, 2]],
+            [nameof(CrystalSphereGold)] = [[1, 1], [2, 1]],
+            [nameof(CrystalSpherePotion)] = [[1, 3], [2, 2]],
+            [nameof(CrystalSphereRelic)] = [[4, 4]]
+        }
+    };
 
     private static (bool Enabled, object Detail) SphereCellInfo(
         MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereCell entity, bool finished) =>
@@ -1046,6 +1066,7 @@ public sealed class Sts2Host
                 } : null,
                 CrystalSphere = scope is NCrystalSphereScreen ? new
                 {
+                    Rules = SphereRules,
                     Remaining = Get(Get(scope, "_entity"), "DivinationCount"),
                     Tool = Get(Get(scope, "_entity"), "CrystalSphereTool")?.ToString(),
                     Finished = Get(Get(scope, "_entity"), "IsFinished"),
