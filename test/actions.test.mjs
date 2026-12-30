@@ -1686,7 +1686,7 @@ for (const manual of [false, true]) {
         return async () => {};
       },
       async invoke(method, { card }) {
-        assert.equal(method, 'select_card', 'No second endTurn request');
+        assert.equal(method, 'selectCard', 'No second endTurn request');
         assert.ok(!selected.has(card));
         selected.add(card);
         calls.push(card);
@@ -1768,7 +1768,7 @@ test('a virtualized eligible card routes by stable model reference through the n
       return async () => {};
     },
     async invoke(method, args) {
-      assert.equal(method, 'select_card');
+      assert.equal(method, 'selectCard');
       assert.equal(args.card, 'card:31');
       state = { screen: 'CardPreview', ready: true, text: [], choices: [] };
       return { dispatched: true };
@@ -2448,7 +2448,7 @@ test('removeCard continues the matching purchased selection and waits for the or
       return async () => {};
     },
     async invoke(method, request) {
-      assert.equal(method, 'select_card', 'Existing purchase must not be submitted again');
+      assert.equal(method, 'selectCard', 'Existing purchase must not be submitted again');
       assert.equal(request.card, 'card');
       calls.push('select');
       screen = 'CardPreview';

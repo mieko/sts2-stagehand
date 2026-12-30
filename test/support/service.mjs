@@ -49,7 +49,7 @@ function command(params) {
                   const choice = value.args;
                   if (endpoint.activate) result = await endpoint.activate(choice);
                   else if (choice.activation?.kind === 'select_card')
-                    result = await endpoint.invoke('select_card', { card: choice.activation.card });
+                    result = await endpoint.invoke('selectCard', { card: choice.activation.card });
                   else if (choice.activation) {
                     const { target, signal, argument } = choice.activation;
                     result = await client

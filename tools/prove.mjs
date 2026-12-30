@@ -25,7 +25,7 @@ try {
       type: 'Vector2',
       args: [a * cx + c * cy + tx, b * cx + d * cy + ty],
     });
-    const result = await input.moveMouseTo({ position, duration_ms: 250 });
+    const result = await input.moveMouseTo({ position, durationMs: 250 });
     assert.equal(result.status, 'completed');
     assert.ok(result.position.args.every((value, i) => Math.abs(value - position.args[i]) < 0.001));
     await input.press({ button: 'left', position });
@@ -61,7 +61,7 @@ try {
   const closed = await transition(back, false);
   await new Promise((resolve) => setTimeout(resolve, 400));
   const state = (await input.observe()).value;
-  assert.deepEqual(state.held_inputs, []);
+  assert.deepEqual(state.heldInputs, []);
   console.log(
     JSON.stringify(
       {

@@ -11,7 +11,7 @@ Start with `session.hello` and `{"protocol": 2}` in its params. Include `token` 
 Look for contract `Sts2`, version `"2"`, in the returned services. Use its live
 `id` for calls on this connection. `operate` submits work;
 `operation` reads its receipt. Both use ordinary `service.invoke`, alongside native
-`request`, `select_card`, `inspect` and observation.
+`request`, `selectCard`, `inspect` and observation.
 
 ## Submit and observe
 

@@ -24,7 +24,7 @@ func configure(bridge: Node) -> String:
 				"request": Stagehand.handler(request),
 				"state": state,
 				"inspect": Stagehand.handler(inspect_state),
-				"select_card": Stagehand.handler(select_card),
+				"selectCard": Stagehand.handler(select_card),
 				"operate": Stagehand.handler(operate),
 				"operation": Stagehand.handler(operation),
 			},

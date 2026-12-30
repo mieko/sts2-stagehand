@@ -14,7 +14,11 @@ if (d.kind === 'combat' && d.ready && d.combat.enemies.length) {
   }
 }
 if (d.nextRooms?.length) await game.travel(d.nextRooms[0]!);
-await game.client.scene?.query({ class: 'Button', include: ['text', 'visible_in_tree'] });
+const buttons = await game.client.scene?.query({
+  class: 'Button',
+  include: ['text', 'visibleInTree'],
+});
+const shown: boolean | undefined = buttons?.nodes[0]?.visibleInTree;
 await game.client.input?.tap({ action: 'ui_accept' });
 const frame = await game.spectateOnce({ timeoutMs: 500 });
 if (frame) console.log(frame.view.combat?.hand[0]?.refs);
